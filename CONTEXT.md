@@ -18,7 +18,7 @@ A software design pattern where a shared domain/inference core is exposed simult
 _Avoid_: `api_only`, `cli_only`.
 
 ### Collection (`collection_id`)
-An isolated namespace containing its own vector index, item metadata, and configuration (e.g., `apparel`, `home-decor`, `tenant-xyz`).
+An isolated namespace containing its own vector index, bound `Embedding Provider` configuration, item metadata, and optional `Vision Enricher` (e.g., `apparel`, `home-decor`, `tenant-xyz`).
 _Avoid_: `category`, `tenant`, `gallery`, `folder`.
 
 ### Item (`item_id`)
@@ -38,8 +38,8 @@ An optional key-value JSON payload stored alongside an item (e.g., category, pri
 _Avoid_: `artist_details`, `artwork_metadata`.
 
 ### Dual-Modal Query
-A search request executed against a collection index using either an image (via CLIP image encoder) or natural language text (via CLIP text encoder), optionally constrained by metadata filter expressions.
-_Avoid_: `reverse_image_search_only`, `keyword_search`.
+A search request executed against a collection index using an image or (when supported by the collection's `Embedding Provider`) natural language text, optionally constrained by metadata filter expressions.
+_Avoid_: `reverse_image_search_only`, `keyword_search`, `clip_only_query`.
 
 ### Vector Index
 An in-memory or persisted vector database (e.g., FAISS) storing L2-normalized embeddings for fast cosine similarity / inner product search.
@@ -57,5 +57,17 @@ The algorithmic extraction of boundary items closest to cluster decision thresho
 _Avoid_: `random_sampling`, `confidence_guessing`.
 
 ### Domain Adapter
-A lightweight, per-collection projection head or parameter-efficient adapter (e.g. LoRA) trained during active learning to align embeddings to a specific catalog without altering the base CLIP backbone.
+A lightweight, per-collection projection head or parameter-efficient adapter (e.g. LoRA) trained during active learning to align embeddings to a specific catalog without altering the base `Embedding Provider` weights.
 _Avoid_: `global_model_overwrite`, `full_checkpoint_duplication`.
+
+### Embedding Provider
+A pluggable inference backend that maps images and optionally natural-language text (`supports_text`) into fixed-dimension L2-normalized vectors for FAISS indexing and similarity search.
+_Avoid_: `unified_vlm_plugin`, `generic_ai_model`.
+
+### Vision Enricher
+An optional, pluggable perception model (such as a compact edge VLM) executed best-effort during ingestion or active learning to extract structured `Item Metadata` (tags, captions, OCR) without overwriting caller-supplied fields or blocking vector indexing.
+_Avoid_: `search_embedder`, `vector_generator`.
+
+### Model Registry
+A central catalog that resolves `Embedding Provider` and `Vision Enricher` identifiers, lazy-loads model weights on demand, and bounds memory via an eviction cap.
+_Avoid_: `hardcoded_singleton`, `global_model_only`.
