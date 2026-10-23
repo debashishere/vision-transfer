@@ -1,0 +1,3 @@
+# 0009. Per-Collection Embedding Provider Binding
+
+Because different vendors and domains have different accuracy, latency, and footprint trade-offs, locking the entire microservice to one global model limits multi-tenant flexibility. We decided to bind each `Collection` to a specific `Embedding Provider` (`embedding_model_id` and `dimension`) via a lazy-loaded, memory-bounded `Model Registry`, defaulting legacy collections without recorded config to `openai/clip-vit-base-patch32` (`512`-d). Once a collection has indexed items, its `Embedding Provider` is immutable—upgrading models requires creating a new collection and re-ingesting so `Collection Store` never has to store raw vendor images on disk.
