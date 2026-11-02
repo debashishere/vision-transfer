@@ -1,0 +1,29 @@
+Implemented and verified ticket [08-adapter-baseline-comparison.md](file:///Users/debashisroy/Documents/vision-transfer/.scratch/domain-agnostic-visual-search/issues/08-adapter-baseline-comparison.md).
+
+### Files Changed
+- [service/evaluator.py](file:///Users/debashisroy/Documents/vision-transfer/service/evaluator.py#L484-L963)
+  - Extended `compare_adapter_to_baseline` to:
+    - Capture the frozen base-model evaluation (`use_adapter=False`) before training or loading an adapter, and the post-adapter evaluation (`use_adapter=True`) on the same manifest queries and filters.
+    - Support training from list, versioned dict, or JSON file `training_pairs`, or loading a saved adapter via `adapter_path` (`train_adapter` optional).
+    - Clone any pre-existing `collection.adapter` before candidate training and restore `previous_adapter` in a `try/except` + rollback path so `rejected` and `inconclusive` evaluations never mutate in-memory or on-disk adapter weights.
+    - Report side-by-side before/after metrics (`metrics_comparison` and `deltas`), including modality metrics (`text_recall_at_1`, `image_recall_at_1`), via `_metric_value` and `_build_metrics_comparison`.
+    - Verify base CLIP parameter invariance via `_model_snapshot` and `_model_is_unchanged`, rejecting the run if base weights change.
+    - Record `adapter` metadata (`path`, `persisted_path`, `persisted`, `source`, `epochs`, `learning_rate`, `training_pairs_version`, `training_pair_ids`) and `selection` (`status`: `approved` | `rejected` | `inconclusive`, `approved`, `rollback_applied`, `protected_metrics`, `violations`).
+  - Added `run_adapter_comparison` and CLI flags (`--training-pairs`, `--adapter-path`, `--epochs`, `--learning-rate`, `--protected-metric`) to `main()`, returning exit code `1` when `selection.status == "rejected"`.
+- [service/domain_adapter.py](file:///Users/debashisroy/Documents/vision-transfer/service/domain_adapter.py#L59-L65)
+  - Updated `train_collection_adapter` to place `x_tensor` and `y_tensor` on the adapter's parameter device so training works consistently on CPU/MPS/CUDA.
+- [ci/fixtures/smoke-training-pairs.json](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/smoke-training-pairs.json)
+  - Added a checked-in versioned smoke training-pairs fixture (`smoke-pairs-v1`).
+- [tests/test_retrieval_evaluator.py](file:///Users/debashisroy/Documents/vision-transfer/tests/test_retrieval_evaluator.py#L229-L616)
+  - Added tests covering: approved improvement with frozen base model verification, cross-metric regression rejection (`text_recall_at_1` vs `image_recall_at_1`) with existing-adapter rollback, `inconclusive` selection without disk persistence, rejection when base model parameters are mutated, loading a pre-trained adapter via CLI (exit code `1` on rejection), and running [smoke-training-pairs.json](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/smoke-training-pairs.json) via CLI.
+- [.scratch/domain-agnostic-visual-search/issues/08-adapter-baseline-comparison.md](file:///Users/debashisroy/Documents/vision-transfer/.scratch/domain-agnostic-visual-search/issues/08-adapter-baseline-comparison.md)
+  - Marked all checklist items complete and updated `**Status:** implemented`.
+
+### Verification Results
+- Ran targeted pytest suites after the final edit:
+  ```bash
+  ./venv/bin/python -m pytest tests/test_retrieval_evaluator.py tests/test_quality_gate.py tests/test_active_learning_api.py tests/test_adapter_device.py tests/test_benchmark.py -v
+  ```
+  Result: **26 passed in 5.64s**. (Note: an earlier full-repo run of `tests/` before these edits had 3 pre-existing failures outside this ticket's scope: `tests/test_domain_adapter.py::test_collection_adapter_persistence_and_rehydration` due to MPS vs CPU tensor comparison after `test_engine.py`, and 2 tests in `tests/test_glossary_compliance.py` against `main.py`.)
+- Ran a real CLIP (`openai/clip-vit-base-patch32` on MPS) fixture CLI comparison using [smoke-manifest.json](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/smoke-manifest.json) and [smoke-training-pairs.json](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/smoke-training-pairs.json):
+  Observed `CLI_EXIT: 0 STATUS: inconclusive FROZEN: True PAIR_IDS: ['smoke-pair-blue-001', 'smoke-pair-red-001', 'smoke-pair-green-001']`.
