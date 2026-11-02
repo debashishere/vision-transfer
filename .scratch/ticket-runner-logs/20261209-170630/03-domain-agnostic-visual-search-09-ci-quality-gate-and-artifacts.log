@@ -1,0 +1,22 @@
+Completed and verified [09-ci-quality-gate-and-artifacts.md](file:///Users/debashisroy/Documents/vision-transfer/.scratch/domain-agnostic-visual-search/issues/09-ci-quality-gate-and-artifacts.md). Although the ticket was already marked `implemented`, inspection showed that [.github/workflows/ci.yml](file:///Users/debashisroy/Documents/vision-transfer/.github/workflows/ci.yml) previously passed a static JSON file (`ci/fixtures/fast-evaluation.json`) into `service.quality_gate` without running `service.evaluator`, and `service/quality_gate.py` lacked manifest execution, tolerance-based regression checking against expected results, and `dataset_version` inside `identifiers`.
+
+### Files Changed
+- [service/quality_gate.py](file:///Users/debashisroy/Documents/vision-transfer/service/quality_gate.py):
+  - Added `--manifest` execution via `service.evaluator.run_manifest_evaluation` (mutually exclusive with `--evaluation`), plus `--expected`, `--evaluation-output`, `--storage-dir`, `--tolerance`, and `--metric-tolerance`.
+  - Updated `build_quality_gate_artifact` and `run_quality_gate` to evaluate `image_recall_at_1`, `text_recall_at_1`, `filter_correctness`, and `test_pass_rate` against `expected` results and protected thresholds within configured tolerances, always writing the JSON artifact before raising `QualityGateFailure` (CLI exit `1`).
+  - Ensured `identifiers` always includes `model_version`, `adapter_version`, `dataset_version`, and `git_commit` (plus `collection_id` when present), falling back to evaluation metadata or `GITHUB_SHA` / `git rev-parse HEAD`.
+- [.github/workflows/ci.yml](file:///Users/debashisroy/Documents/vision-transfer/.github/workflows/ci.yml):
+  - Updated `fast-fixture` to run `python -m service.quality_gate --manifest ci/fixtures/smoke-manifest.json --expected ci/fixtures/fast-evaluation.json --output artifacts/quality-gate.json --evaluation-output artifacts/smoke-evaluation.json` (`if: always()`) and upload `artifacts/` via `actions/upload-artifact@v4` (`if: always()`), separated from the `private-benchmark` job gated by `vars.RUN_PRIVATE_BENCHMARK == 'true'`.
+- [ci/fixtures/fast-evaluation.json](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/fast-evaluation.json):
+  - Added `schema_version`, `purpose`, `protected_thresholds`, and `tolerances` alongside the expected `smoke-v1` metrics in source control.
+- [run.sh](file:///Users/debashisroy/Documents/vision-transfer/run.sh) and [ci/fixtures/README.md](file:///Users/debashisroy/Documents/vision-transfer/ci/fixtures/README.md):
+  - Added `./run.sh gate` mode and documented the CI quality gate command.
+- [tests/test_quality_gate.py](file:///Users/debashisroy/Documents/vision-transfer/tests/test_quality_gate.py):
+  - Added tests covering all required `identifiers`, expected/tolerance regression checks, CLI manifest evaluation (passing `smoke-manifest.json` and failing on a broken fixture manifest), and `.github/workflows/ci.yml` structure.
+
+### Verification Results
+- `./venv/bin/python -m pytest tests/test_quality_gate.py tests/test_retrieval_evaluator.py tests/test_benchmark.py -q`: **22 passed** in `5.24s` (using mocked deterministic embeddings in unit/CLI tests).
+- End-to-end CLIP quality gate run (`./venv/bin/python -m service.quality_gate --manifest ci/fixtures/smoke-manifest.json --expected ci/fixtures/fast-evaluation.json --output .../quality-gate-pass.json --evaluation-output .../smoke-eval-pass.json`): exited `0` in `19s` with `openai/clip-vit-base-patch32`, producing `gate.passed: true` and `1.0` across all 4 protected metrics.
+- Failing threshold check (`--threshold text_recall_at_1=1.1`): exited `1` and wrote the artifact with `gate.passed: false` and the `text_recall_at_1` violation.
+- `bash -n run.sh && ./run.sh gate --help`: exited `0`.
+- Note: An initial full-suite run (`./venv/bin/python -m pytest tests/ -q`) before edits had 3 pre-existing unrelated failures (`64 passed, 3 failed`): `tests/test_domain_adapter.py::test_collection_adapter_persistence_and_rehydration` (`mps:0` vs `cpu` tensor comparison on macOS) and two legacy route/health tests in `tests/test_glossary_compliance.py` against [main.py](file:///Users/debashisroy/Documents/vision-transfer/main.py); those unrelated files were left untouched.
