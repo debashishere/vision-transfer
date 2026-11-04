@@ -1,0 +1,18 @@
+# Core runtime
+fastapi==0.141.1
+uvicorn==0.53.0
+pydantic==2.13.5
+python-multipart==0.0.32
+torch==2.14.0
+transformers==5.17.0
+faiss-cpu==1.15.1
+numpy==2.5.3
+scikit-learn==1.9.1
+Pillow==12.3.0
+httpx==0.28.1
+mcp==2.2.0
+
+# Test dependencies
+pytest==9.1.1
+pytest-anyio==0.0.0
+anyio==4.15.1
