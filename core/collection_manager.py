@@ -3,15 +3,57 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import torch
 import faiss
 import numpy as np
 
+from core.observability import emit_event, observe_histogram, set_gauge
+
 
 COLLECTION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def matches_filter(metadata: Dict[str, Any], filter_dict: Optional[Dict[str, Any]]) -> bool:
+    """Return True if an item's metadata satisfies all filter_dict conditions."""
+    if not filter_dict:
+        return True
+    for key, condition in filter_dict.items():
+        if key not in metadata:
+            return False
+        value = metadata[key]
+        if isinstance(condition, dict):
+            for op, target in condition.items():
+                try:
+                    if op in ("$lte", "<="):
+                        matched = value <= target
+                    elif op in ("$gte", ">="):
+                        matched = value >= target
+                    elif op in ("$lt", "<"):
+                        matched = value < target
+                    elif op in ("$gt", ">"):
+                        matched = value > target
+                    elif op in ("$ne", "!="):
+                        matched = value != target
+                    elif op in ("$eq", "=="):
+                        matched = value == target
+                    elif op in ("$in", "in"):
+                        if not isinstance(target, (list, tuple, set, frozenset)):
+                            return False
+                        matched = value in target
+                    else:
+                        return False
+                except TypeError:
+                    return False
+                if not matched:
+                    return False
+        elif value != condition:
+            return False
+    return True
 
 
 class CollectionInstance:
@@ -25,21 +67,65 @@ class CollectionInstance:
 
         self.db_path = self.storage_path / "metadata.db"
         self.index_path = self.storage_path / "index.faiss"
+        self.adapter_path = self.storage_path / "adapter.pt"
+        self.adapter = None
+        self._lock = threading.RLock()
 
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._init_sqlite_schema()
 
         if self.index_path.exists():
             self.index = faiss.read_index(str(self.index_path))
+            if self.index.d != self.dimension:
+                self.conn.close()
+                raise ValueError(
+                    f"Persisted FAISS index dimension {self.index.d} does not match expected {self.dimension}."
+                )
         else:
             self.index = faiss.IndexFlatIP(self.dimension)
             self.save_snapshot()
 
-        self.adapter_path = self.storage_path / "adapter.pt"
-        self.adapter = None
         if self.adapter_path.exists():
             from service.domain_adapter import DomainAdapter
-            self.adapter = DomainAdapter.load(self.adapter_path, dimension=self.dimension)
+            try:
+                self.adapter = DomainAdapter.load(self.adapter_path, dimension=self.dimension)
+                set_gauge(
+                    "vision_transfer_adapter_readiness",
+                    1.0,
+                    labels={"collection_id": self.collection_id},
+                )
+                emit_event(
+                    "adapter_loaded",
+                    count_as_request=False,
+                    collection_id=self.collection_id,
+                    adapter_version=self.adapter_version,
+                )
+            except Exception as exc:
+                set_gauge(
+                    "vision_transfer_adapter_readiness",
+                    0.0,
+                    labels={"collection_id": self.collection_id},
+                )
+                emit_event(
+                    "adapter_load_failed",
+                    count_as_request=False,
+                    collection_id=self.collection_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                raise
+        else:
+            set_gauge(
+                "vision_transfer_adapter_readiness",
+                0.0,
+                labels={"collection_id": self.collection_id},
+            )
+
+        set_gauge(
+            "vision_transfer_collection_items",
+            self.total_items,
+            labels={"collection_id": self.collection_id},
+        )
 
     def _init_sqlite_schema(self) -> None:
         with self.conn:
@@ -63,7 +149,25 @@ class CollectionInstance:
 
     @property
     def total_items(self) -> int:
-        return self.index.ntotal
+        with self._lock:
+            return self.index.ntotal
+
+    def _fetch_rows_by_vector_ids(self, vector_ids: Sequence[int]) -> Dict[int, tuple]:
+        if not vector_ids:
+            return {}
+        row_map: Dict[int, tuple] = {}
+        cursor = self.conn.cursor()
+        chunk_size = 500
+        for offset in range(0, len(vector_ids), chunk_size):
+            chunk = list(vector_ids[offset : offset + chunk_size])
+            placeholders = ",".join("?" for _ in chunk)
+            cursor.execute(
+                f"SELECT vector_id, item_id, group_id, metadata_json FROM items WHERE vector_id IN ({placeholders})",
+                chunk,
+            )
+            for row in cursor.fetchall():
+                row_map[row[0]] = row
+        return row_map
 
     def add_items(
         self,
@@ -72,72 +176,165 @@ class CollectionInstance:
         group_ids: Optional[List[Optional[str]]] = None,
         metadatas: Optional[List[Optional[Dict[str, Any]]]] = None,
     ) -> int:
-        """Adds normalized vectors and item metadata records to FAISS and SQLite."""
+        """Adds normalized vectors and item metadata records to FAISS and SQLite atomically."""
         if len(vectors) != len(item_ids):
             raise ValueError(
                 f"Mismatch: received {len(vectors)} vectors for {len(item_ids)} item IDs."
             )
         if len(vectors) == 0:
             return 0
+        if len(set(item_ids)) != len(item_ids):
+            raise ValueError("Duplicate item_ids provided within a single batch.")
 
         vectors_np = np.ascontiguousarray(vectors, dtype=np.float32)
-        if vectors_np.shape[1] != self.dimension:
+        if vectors_np.ndim != 2 or vectors_np.shape[1] != self.dimension:
+            actual_dim = vectors_np.shape[1] if vectors_np.ndim == 2 else vectors_np.shape
             raise ValueError(
-                f"Expected vector dimension {self.dimension}, got {vectors_np.shape[1]}."
+                f"Expected 2D vectors with dimension {self.dimension}, got {actual_dim}."
             )
+        if not np.all(np.isfinite(vectors_np)):
+            raise ValueError("Vectors must contain finite numeric values.")
 
-        start_vector_id = self.index.ntotal
-        records = []
-        for i, item_id in enumerate(item_ids):
-            vec_id = start_vector_id + i
-            grp_id = group_ids[i] if group_ids and i < len(group_ids) else None
-            meta_json = (
-                json.dumps(metadatas[i])
-                if metadatas and i < len(metadatas) and metadatas[i] is not None
-                else None
+        with self._lock:
+            start_vector_id = self.index.ntotal
+            records = []
+            for i, item_id in enumerate(item_ids):
+                vec_id = start_vector_id + i
+                grp_id = group_ids[i] if group_ids and i < len(group_ids) else None
+                meta_json = (
+                    json.dumps(metadatas[i])
+                    if metadatas and i < len(metadatas) and metadatas[i] is not None
+                    else None
+                )
+                records.append((vec_id, item_id, grp_id, meta_json))
+
+            added_to_faiss = False
+            try:
+                self.conn.execute("BEGIN")
+                self.conn.executemany(
+                    "INSERT INTO items (vector_id, item_id, group_id, metadata_json) VALUES (?, ?, ?, ?);",
+                    records,
+                )
+
+                faiss_start = time.perf_counter()
+                self.index.add(vectors_np)
+                added_to_faiss = True
+                observe_histogram(
+                    "vision_transfer_faiss_latency_seconds",
+                    time.perf_counter() - faiss_start,
+                    labels={"collection_id": self.collection_id, "operation": "add"},
+                )
+                self.save_snapshot()
+            except Exception:
+                self.conn.rollback()
+                if added_to_faiss:
+                    rollback_ids = np.arange(
+                        start_vector_id,
+                        start_vector_id + len(item_ids),
+                        dtype=np.int64,
+                    )
+                    self.index.remove_ids(rollback_ids)
+                set_gauge(
+                    "vision_transfer_collection_items",
+                    self.index.ntotal,
+                    labels={"collection_id": self.collection_id},
+                )
+                raise
+
+            set_gauge(
+                "vision_transfer_collection_items",
+                self.total_items,
+                labels={"collection_id": self.collection_id},
             )
-            records.append((vec_id, item_id, grp_id, meta_json))
-
-        with self.conn:
-            self.conn.executemany(
-                "INSERT INTO items (vector_id, item_id, group_id, metadata_json) VALUES (?, ?, ?, ?);",
-                records,
-            )
-
-        self.index.add(vectors_np)
-        self.save_snapshot()
-        return len(item_ids)
+            return len(item_ids)
 
     def save_snapshot(self) -> None:
         """Serializes the in-memory FAISS index to disk and flushes SQLite transactions."""
-        faiss.write_index(self.index, str(self.index_path))
-        self.conn.commit()
+        start = time.perf_counter()
+        with self._lock:
+            try:
+                faiss.write_index(self.index, str(self.index_path))
+                self.conn.commit()
+                elapsed = time.perf_counter() - start
+                observe_histogram(
+                    "vision_transfer_faiss_latency_seconds",
+                    elapsed,
+                    labels={"collection_id": self.collection_id, "operation": "snapshot"},
+                )
+                emit_event(
+                    "snapshot_written",
+                    count_as_request=False,
+                    collection_id=self.collection_id,
+                    adapter_version=self.adapter_version,
+                    duration_ms=elapsed * 1000,
+                    result_count=self.total_items,
+                )
+            except Exception as exc:
+                elapsed = time.perf_counter() - start
+                emit_event(
+                    "snapshot_write_failed",
+                    count_as_request=False,
+                    collection_id=self.collection_id,
+                    adapter_version=self.adapter_version,
+                    duration_ms=elapsed * 1000,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                raise
 
     @property
     def has_adapter(self) -> bool:
         return self.adapter is not None
 
+    @property
+    def adapter_version(self) -> str:
+        adapter = getattr(self, "adapter", None)
+        if adapter is None:
+            return "none"
+        try:
+            if self.adapter_path.exists():
+                return f"adapter-{int(self.adapter_path.stat().st_mtime)}"
+        except OSError:
+            pass
+        return "adapter-v1"
+
     def save_adapter(self, adapter: Any) -> None:
-        self.adapter = adapter
-        self.adapter.save(self.adapter_path)
+        with self._lock:
+            self.adapter = adapter
+            self.adapter.save(self.adapter_path)
+            set_gauge(
+                "vision_transfer_adapter_readiness",
+                1.0,
+                labels={"collection_id": self.collection_id},
+            )
+            emit_event(
+                "adapter_saved",
+                count_as_request=False,
+                collection_id=self.collection_id,
+                adapter_version=self.adapter_version,
+            )
 
     def apply_adapter(self, vector: np.ndarray) -> np.ndarray:
-        if self.adapter is None:
-            return vector
-        import torch
-        with torch.no_grad():
-            t = torch.tensor(vector, dtype=torch.float32)
-            projected = self.adapter(t)
-            return projected.cpu().numpy()
+        with self._lock:
+            if self.adapter is None:
+                return vector
+            from core.engine import engine
+            device = engine.device
+            with torch.no_grad():
+                t = torch.tensor(vector, dtype=torch.float32).to(device)
+                self.adapter.to(device)
+                projected = self.adapter(t)
+                return projected.cpu().numpy()
 
     def get_item_vector(self, item_id: str) -> Optional[np.ndarray]:
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT vector_id FROM items WHERE item_id = ?", (item_id,))
-        row = cursor.fetchone()
-        if not row:
-            return None
-        vec_id = row[0]
-        return self.index.reconstruct(int(vec_id))
+        with self._lock:
+            cursor = self.conn.cursor()
+            cursor.execute("SELECT vector_id FROM items WHERE item_id = ?", (item_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            vec_id = row[0]
+            return self.index.reconstruct(int(vec_id))
 
     def search(
         self,
@@ -145,152 +342,129 @@ class CollectionInstance:
         top_k: int = 5,
         group_by: bool = False,
         filter_dict: Optional[Dict[str, Any]] = None,
+        use_adapter: bool = True,
     ) -> List[Dict[str, Any]]:
         """Searches the collection using a normalized query vector."""
-        if self.index.ntotal == 0:
+        if filter_dict is not None and not isinstance(filter_dict, dict):
+            raise ValueError("Filter expression must be a JSON object.")
+        if top_k <= 0:
             return []
 
-        if self.has_adapter:
-            query_vector = self.apply_adapter(query_vector)
+        with self._lock:
+            if self.index.ntotal == 0:
+                return []
 
-        fetch_k = min(self.index.ntotal, max(top_k * 5, 20) if (group_by or filter_dict) else top_k)
+            if use_adapter and self.has_adapter:
+                query_vector = self.apply_adapter(query_vector)
 
-        query_np = np.ascontiguousarray(query_vector.reshape(1, -1), dtype=np.float32)
-        scores, indices = self.index.search(query_np, fetch_k)
+            query_np = np.ascontiguousarray(query_vector.reshape(1, -1), dtype=np.float32)
 
-        scores_list = scores[0].tolist()
-        indices_list = indices[0].tolist()
+            # Progressive widening: start at top_k, double until we have enough or exhaust the index
+            needs_overfetch = group_by or filter_dict
+            fetch_k = top_k if not needs_overfetch else min(self.index.ntotal, max(top_k * 5, 20))
+            faiss_elapsed = 0.0
 
-        valid_pairs = [(idx, score) for idx, score in zip(indices_list, scores_list) if idx != -1]
-        if not valid_pairs:
-            return []
+            while True:
+                actual_k = min(fetch_k, self.index.ntotal)
+                faiss_start = time.perf_counter()
+                scores, indices = self.index.search(query_np, actual_k)
+                faiss_elapsed += time.perf_counter() - faiss_start
 
-        vector_ids = [idx for idx, _ in valid_pairs]
-        placeholders = ",".join("?" for _ in vector_ids)
-        cursor = self.conn.cursor()
-        cursor.execute(
-            f"SELECT vector_id, item_id, group_id, metadata_json FROM items WHERE vector_id IN ({placeholders})",
-            vector_ids,
-        )
-        row_map = {row[0]: row for row in cursor.fetchall()}
+                scores_list = scores[0].tolist()
+                indices_list = indices[0].tolist()
 
-        results = []
-        seen_groups = set()
+                valid_pairs = [(idx, score) for idx, score in zip(indices_list, scores_list) if idx != -1]
+                if not valid_pairs:
+                    observe_histogram(
+                        "vision_transfer_faiss_latency_seconds",
+                        faiss_elapsed,
+                        labels={"collection_id": self.collection_id, "operation": "search"},
+                    )
+                    return []
 
-        for vec_id, score in valid_pairs:
-            row = row_map.get(vec_id)
-            if not row:
-                continue
+                vector_ids = [idx for idx, _ in valid_pairs]
+                row_map = self._fetch_rows_by_vector_ids(vector_ids)
 
-            _, item_id, group_id, meta_json = row
-            metadata = json.loads(meta_json) if meta_json else {}
+                results = []
+                seen_groups = set()
 
-            if filter_dict:
-                match = True
-                for k, condition in filter_dict.items():
-                    if k not in metadata:
-                        match = False
+                for vec_id, score in valid_pairs:
+                    row = row_map.get(vec_id)
+                    if not row:
+                        continue
+
+                    _, item_id, group_id, meta_json = row
+                    metadata = json.loads(meta_json) if meta_json else {}
+
+                    if filter_dict and not matches_filter(metadata, filter_dict):
+                        continue
+
+                    if group_by and group_id:
+                        if group_id in seen_groups:
+                            continue
+                        seen_groups.add(group_id)
+
+                    results.append({
+                        "item_id": item_id,
+                        "group_id": group_id,
+                        "similarity_score": round(float(score), 4),
+                        "metadata": metadata,
+                    })
+
+                    if len(results) >= top_k:
                         break
-                    val = metadata[k]
-                    if isinstance(condition, dict):
-                        for op, target in condition.items():
-                            try:
-                                if op in ("$lte", "<="):
-                                    if not (val <= target):
-                                        match = False; break
-                                elif op in ("$gte", ">="):
-                                    if not (val >= target):
-                                        match = False; break
-                                elif op in ("$lt", "<"):
-                                    if not (val < target):
-                                        match = False; break
-                                elif op in ("$gt", ">"):
-                                    if not (val > target):
-                                        match = False; break
-                                elif op in ("$ne", "!="):
-                                    if not (val != target):
-                                        match = False; break
-                                elif op in ("$eq", "=="):
-                                    if not (val == target):
-                                        match = False; break
-                                elif op in ("$in", "in"):
-                                    if val not in target:
-                                        match = False; break
-                                else:
-                                    match = False; break
-                            except TypeError:
-                                match = False; break
-                        if not match:
-                            break
-                    else:
-                        if val != condition:
-                            match = False
-                            break
-                if not match:
-                    continue
 
-            if group_by and group_id:
-                if group_id in seen_groups:
-                    continue
-                seen_groups.add(group_id)
+                if len(results) >= top_k or actual_k >= self.index.ntotal:
+                    observe_histogram(
+                        "vision_transfer_faiss_latency_seconds",
+                        faiss_elapsed,
+                        labels={"collection_id": self.collection_id, "operation": "search"},
+                    )
+                    return results[:top_k]
 
-            results.append({
-                "item_id": item_id,
-                "group_id": group_id,
-                "similarity_score": round(float(score), 4),
-                "metadata": metadata,
-            })
-
-            if len(results) >= top_k:
-                break
-
-        return results
+                fetch_k = min(fetch_k * 2, self.index.ntotal)
 
     def sample_uncertainty(self, sample_size: int = 10, k_clusters: int = 5) -> List[Dict[str, Any]]:
         """Identifies boundary items furthest from cluster centroids via K-Means."""
-        if self.index.ntotal == 0:
-            return []
+        with self._lock:
+            if self.index.ntotal == 0:
+                return []
 
-        num_items = self.index.ntotal
-        actual_k = min(k_clusters, num_items)
-        actual_samples = min(sample_size, num_items)
-        if actual_k <= 0 or actual_samples <= 0:
-            return []
+            num_items = self.index.ntotal
+            actual_k = min(k_clusters, num_items)
+            actual_samples = min(sample_size, num_items)
+            if actual_k <= 0 or actual_samples <= 0:
+                return []
 
-        from sklearn.cluster import KMeans
-        vectors = self.index.reconstruct_n(0, num_items)
-        kmeans = KMeans(n_clusters=actual_k, random_state=42, n_init="auto").fit(vectors)
-        distances = kmeans.transform(vectors)
-        min_distances = np.min(distances, axis=1)
+            from sklearn.cluster import KMeans
+            vectors = self.index.reconstruct_n(0, num_items)
+            kmeans = KMeans(n_clusters=actual_k, random_state=42, n_init="auto").fit(vectors)
+            distances = kmeans.transform(vectors)
+            min_distances = np.min(distances, axis=1)
 
-        ranked_indices = np.argsort(min_distances)[::-1][:actual_samples]
-        vector_ids = [int(i) for i in ranked_indices]
-        placeholders = ",".join("?" for _ in vector_ids)
-        cursor = self.conn.cursor()
-        cursor.execute(
-            f"SELECT vector_id, item_id, group_id, metadata_json FROM items WHERE vector_id IN ({placeholders})",
-            vector_ids,
-        )
-        row_map = {row[0]: row for row in cursor.fetchall()}
+            ranked_indices = np.argsort(min_distances)[::-1][:actual_samples]
+            vector_ids = [int(i) for i in ranked_indices]
+            row_map = self._fetch_rows_by_vector_ids(vector_ids)
 
-        samples = []
-        for vec_id in vector_ids:
-            row = row_map.get(vec_id)
-            if not row:
-                continue
-            _, item_id, group_id, meta_json = row
-            metadata = json.loads(meta_json) if meta_json else {}
-            samples.append({
-                "item_id": item_id,
-                "group_id": group_id,
-                "distance_to_centroid": round(float(min_distances[vec_id]), 4),
-                "metadata": metadata,
-            })
-        return samples
+            samples = []
+            for vec_id in vector_ids:
+                row = row_map.get(vec_id)
+                if not row:
+                    continue
+                _, item_id, group_id, meta_json = row
+                metadata = json.loads(meta_json) if meta_json else {}
+                samples.append({
+                    "item_id": item_id,
+                    "group_id": group_id,
+                    "distance_to_centroid": round(float(min_distances[vec_id]), 4),
+                    "metadata": metadata,
+                })
+            return samples
 
     def close(self) -> None:
         """Safely closes the SQLite connection."""
-        self.conn.close()
+        with self._lock:
+            self.conn.close()
 
 
 
@@ -316,38 +490,64 @@ class CollectionManager:
         description: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> CollectionInstance:
-        self._validate_collection_id(collection_id)
+        start = time.perf_counter()
+        try:
+            self._validate_collection_id(collection_id)
 
-        target_dir = self.collections_dir / collection_id
-        if collection_id in self._collections or target_dir.exists():
-            raise ValueError(f"Collection '{collection_id}' already exists.")
+            target_dir = self.collections_dir / collection_id
+            if collection_id in self._collections or target_dir.exists():
+                raise ValueError(f"Collection '{collection_id}' already exists.")
 
-        target_dir.mkdir(parents=True, exist_ok=False)
+            target_dir.mkdir(parents=True, exist_ok=False)
+            try:
+                config_data = {
+                    "collection_id": collection_id,
+                    "description": description or "",
+                    "metadata": metadata or {},
+                    "dimension": self.dimension,
+                }
+                config_file = target_dir / "config.json"
+                with open(config_file, "w", encoding="utf-8") as f:
+                    json.dump(config_data, f, indent=2)
 
-        config_data = {
-            "collection_id": collection_id,
-            "description": description or "",
-            "metadata": metadata or {},
-            "dimension": self.dimension,
-        }
-        config_file = target_dir / "config.json"
-        with open(config_file, "w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
+                instance = CollectionInstance(
+                    collection_id=collection_id,
+                    storage_path=target_dir,
+                    dimension=self.dimension,
+                )
+            except Exception:
+                shutil.rmtree(target_dir, ignore_errors=True)
+                raise
 
-        instance = CollectionInstance(
-            collection_id=collection_id,
-            storage_path=target_dir,
-            dimension=self.dimension,
-        )
-        self._collections[collection_id] = instance
-        return instance
+            self._collections[collection_id] = instance
+            emit_event(
+                "collection_created",
+                collection_id=collection_id,
+                adapter_version=instance.adapter_version,
+                duration_ms=(time.perf_counter() - start) * 1000,
+                result_count=0,
+            )
+            return instance
+        except ValueError as exc:
+            emit_event(
+                "collection_create_failed",
+                collection_id=collection_id,
+                error_type="validation_error",
+                error=str(exc),
+                duration_ms=(time.perf_counter() - start) * 1000,
+            )
+            raise
 
     def get_collection(self, collection_id: str) -> Optional[CollectionInstance]:
         return self._collections.get(collection_id)
 
     def delete_collection(self, collection_id: str) -> bool:
         """Safely closes connections, clears in-memory instance, and purges on-disk assets."""
-        target_dir = self.collections_dir / collection_id
+        self._validate_collection_id(collection_id)
+        collections_root = self.collections_dir.resolve()
+        target_dir = (self.collections_dir / collection_id).resolve()
+        if target_dir.parent != collections_root:
+            raise ValueError(f"Invalid collection_id '{collection_id}'.")
         if collection_id not in self._collections and not target_dir.exists():
             return False
 
@@ -358,6 +558,13 @@ class CollectionManager:
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
 
+        set_gauge("vision_transfer_collection_items", 0, labels={"collection_id": collection_id})
+        set_gauge("vision_transfer_adapter_readiness", 0.0, labels={"collection_id": collection_id})
+        emit_event(
+            "collection_deleted",
+            collection_id=collection_id,
+            result_count=1,
+        )
         return True
 
 
@@ -390,6 +597,7 @@ class CollectionManager:
 
     def rehydrate_all(self) -> int:
         """Discovers and re-loads persisted collections from disk."""
+        start = time.perf_counter()
         rehydrated = 0
         if not self.collections_dir.exists():
             return 0
@@ -410,14 +618,30 @@ class CollectionManager:
                     except Exception:
                         pass
 
-                instance = CollectionInstance(
-                    collection_id=coll_id,
-                    storage_path=item,
-                    dimension=dimension,
-                )
+                try:
+                    instance = CollectionInstance(
+                        collection_id=coll_id,
+                        storage_path=item,
+                        dimension=dimension,
+                    )
+                except Exception as exc:
+                    emit_event(
+                        "collection_rehydrate_failed",
+                        count_as_request=False,
+                        collection_id=coll_id,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+                    continue
                 self._collections[coll_id] = instance
                 rehydrated += 1
 
+        emit_event(
+            "collections_rehydrated",
+            count_as_request=False,
+            result_count=rehydrated,
+            duration_ms=(time.perf_counter() - start) * 1000,
+        )
         return rehydrated
 
 
