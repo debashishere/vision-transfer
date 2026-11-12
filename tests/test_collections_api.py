@@ -4,11 +4,13 @@ from starlette.testclient import TestClient
 
 from main import app
 from core.collection_manager import collection_manager
+from core.engine import engine
 
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Configure collection_manager to use an isolated temp directory for tests
+    monkeypatch.setattr(engine, "initialize", lambda *args, **kwargs: None)
     monkeypatch.setattr(collection_manager, "storage_dir", tmp_path)
     monkeypatch.setattr(collection_manager, "collections_dir", tmp_path / "collections")
     monkeypatch.setattr(collection_manager, "_collections", {})
