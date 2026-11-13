@@ -3,11 +3,11 @@ import pytest
 import torch
 from unittest.mock import MagicMock
 
-from core.engine import ArsenalEngine
+from core.engine import InferenceEngine
 
 
 def test_get_text_embedding_computes_l2_normalized_vector():
-    engine = ArsenalEngine()
+    engine = InferenceEngine()
     engine.device = "cpu"
 
     # Mock processor and model
