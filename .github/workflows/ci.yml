@@ -1,0 +1,61 @@
+name: Vision Transfer CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  fast-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Run unit and integration test suite
+        run: python -m pytest tests/ -q
+        continue-on-error: false
+      - name: Run fast fixture retrieval evaluator and quality gate
+        if: always()
+        run: >-
+          python -m service.quality_gate
+          --manifest ci/fixtures/smoke-manifest.json
+          --expected ci/fixtures/fast-evaluation.json
+          --output artifacts/quality-gate.json
+          --evaluation-output artifacts/smoke-evaluation.json
+          --adapter-version none
+          --git-commit "${GITHUB_SHA}"
+      - name: Publish evaluation and quality gate artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrieval-quality-gate
+          path: artifacts/
+
+  private-benchmark:
+    if: ${{ vars.RUN_PRIVATE_BENCHMARK == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Run private benchmark safely without exposing private assets in logs
+        env:
+          PRIVATE_BENCHMARK_PATH: ${{ secrets.PRIVATE_BENCHMARK_PATH }}
+        run: >-
+          python -m service.benchmark
+          --benchmark "${PRIVATE_BENCHMARK_PATH}"
+          --split test
+          --ci-safe
+          --git-commit "${GITHUB_SHA}"
+          --history-file artifacts/private-benchmark/history.jsonl
+          --output artifacts/private-benchmark/benchmark-run.json
+      - name: Publish sanitized private benchmark artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-benchmark-metrics
+          path: artifacts/private-benchmark/
