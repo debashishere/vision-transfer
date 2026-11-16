@@ -1,0 +1,57 @@
+name: Scheduled Retrieval Benchmark
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      benchmark_path:
+        description: "Benchmark JSON path (defaults to representative public benchmark)"
+        required: false
+        default: "benchmarks/representative-v1/benchmark.json"
+      adapter_path:
+        description: "Optional saved adapter checkpoint path (.pt)"
+        required: false
+        default: ""
+      adapter_version:
+        description: "Adapter identifier to record in benchmark history"
+        required: false
+        default: "none"
+
+jobs:
+  scheduled-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Run benchmark and compare model/adapter versions over time
+        env:
+          BENCHMARK_PATH: ${{ inputs.benchmark_path || vars.BENCHMARK_PATH || 'benchmarks/representative-v1/benchmark.json' }}
+          ADAPTER_PATH: ${{ inputs.adapter_path || '' }}
+          ADAPTER_VERSION: ${{ inputs.adapter_version || 'none' }}
+        run: |
+          mkdir -p artifacts/scheduled-benchmark
+          ADAPTER_ARGS=""
+          if [ -n "${ADAPTER_PATH}" ]; then
+            ADAPTER_ARGS="--adapter-path ${ADAPTER_PATH}"
+          else
+            ADAPTER_ARGS="--no-adapter"
+          fi
+          python -m service.benchmark \
+            --benchmark "${BENCHMARK_PATH}" \
+            --split test \
+            --ci-safe \
+            ${ADAPTER_ARGS} \
+            --adapter-version "${ADAPTER_VERSION}" \
+            --git-commit "${GITHUB_SHA}" \
+            --history-file artifacts/scheduled-benchmark/history.jsonl \
+            --output artifacts/scheduled-benchmark/benchmark-run.json
+      - name: Publish scheduled benchmark history and version comparison
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scheduled-benchmark-report
+          path: artifacts/scheduled-benchmark/
