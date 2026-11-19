@@ -1,0 +1,110 @@
+{
+  "schema_version": "query-manifest-v1",
+  "dataset_version": "smoke-v1",
+  "collection_id": "fixture_catalog",
+  "purpose": "smoke-gate-only",
+  "description": "Deterministic three-item smoke gate fixture suite for testing wiring, ranking order, filtering, and repeatability. Not a production retrieval-quality benchmark.",
+  "items": [
+    {
+      "item_id": "blue_fixture_001",
+      "image_path": "images/blue.png",
+      "group_id": "blue_product",
+      "metadata": {
+        "color": "blue",
+        "category": "footwear",
+        "price": 120
+      }
+    },
+    {
+      "item_id": "red_fixture_001",
+      "image_path": "images/red.png",
+      "group_id": "red_product",
+      "metadata": {
+        "color": "red",
+        "category": "footwear",
+        "price": 95
+      }
+    },
+    {
+      "item_id": "green_fixture_001",
+      "image_path": "images/green.png",
+      "group_id": "green_product",
+      "metadata": {
+        "color": "green",
+        "category": "accessory",
+        "price": 60
+      }
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "q_blue_text_001",
+      "modality": "text",
+      "query": "a solid blue square",
+      "relevant_items": ["blue_fixture_001"],
+      "relevant_groups": ["blue_product"],
+      "filter": {"category": "footwear"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "blue_fixture_001", "top_group": "blue_product", "empty": false}
+    },
+    {
+      "query_id": "q_red_text_001",
+      "modality": "text",
+      "query": "a solid red square",
+      "relevant_items": ["red_fixture_001"],
+      "relevant_groups": ["red_product"],
+      "filter": {"category": "footwear"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "red_fixture_001", "top_group": "red_product", "empty": false}
+    },
+    {
+      "query_id": "q_green_text_001",
+      "modality": "text",
+      "query": "a solid green square",
+      "relevant_items": ["green_fixture_001"],
+      "relevant_groups": ["green_product"],
+      "filter": {"category": "accessory"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "green_fixture_001", "top_group": "green_product", "empty": false}
+    },
+    {
+      "query_id": "q_blue_image_001",
+      "modality": "image",
+      "image_path": "images/blue.png",
+      "relevant_items": ["blue_fixture_001"],
+      "relevant_groups": ["blue_product"],
+      "filter": {"category": "footwear"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "blue_fixture_001", "top_group": "blue_product", "empty": false}
+    },
+    {
+      "query_id": "q_red_image_001",
+      "modality": "image",
+      "image_path": "images/red.png",
+      "relevant_items": ["red_fixture_001"],
+      "relevant_groups": ["red_product"],
+      "filter": {"category": "footwear"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "red_fixture_001", "top_group": "red_product", "empty": false}
+    },
+    {
+      "query_id": "q_green_image_001",
+      "modality": "image",
+      "image_path": "images/green.png",
+      "relevant_items": ["green_fixture_001"],
+      "relevant_groups": ["green_product"],
+      "filter": {"category": "accessory"},
+      "group_by": true,
+      "expected_outcome": {"top_item": "green_fixture_001", "top_group": "green_product", "empty": false}
+    },
+    {
+      "query_id": "q_empty_filter_001",
+      "modality": "text",
+      "query": "blue footwear",
+      "relevant_items": [],
+      "relevant_groups": [],
+      "filter": {"category": "nonexistent"},
+      "expected_outcome": {"empty": true}
+    }
+  ]
+}
