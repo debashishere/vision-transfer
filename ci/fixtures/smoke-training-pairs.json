@@ -1,0 +1,23 @@
+{
+  "schema_version": "training-pairs-v1",
+  "dataset_version": "smoke-pairs-v1",
+  "collection_id": "fixture_catalog",
+  "purpose": "smoke-gate-only",
+  "training_pairs": [
+    {
+      "pair_id": "smoke-pair-blue-001",
+      "item_id": "blue_fixture_001",
+      "text": "a solid blue square"
+    },
+    {
+      "pair_id": "smoke-pair-red-001",
+      "item_id": "red_fixture_001",
+      "text": "a solid red square"
+    },
+    {
+      "pair_id": "smoke-pair-green-001",
+      "item_id": "green_fixture_001",
+      "text": "a solid green square"
+    }
+  ]
+}
