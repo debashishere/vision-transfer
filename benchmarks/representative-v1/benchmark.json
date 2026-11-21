@@ -1,0 +1,542 @@
+{
+  "schema_version": "benchmark-v1",
+  "dataset_version": "representative-catalog-2026-01",
+  "collection_id": "representative_catalog",
+  "description": "Representative multi-category visual search benchmark split by group_id and capture date to evaluate image/text/group retrieval, graded relevance, hard negatives, and metadata filtering.",
+  "owner": "search-quality-team",
+  "access": {
+    "classification": "public",
+    "ci_safe": true,
+    "pii_present": false,
+    "allowed_roles": ["ci-runner", "ml-eng", "search-quality"],
+    "redacted_fields": ["owner", "access"]
+  },
+  "annotation": {
+    "provenance": "dual-annotator visual catalog review with senior adjudication",
+    "annotator_count": 3,
+    "disagreement_rate": 0.1,
+    "adjudication_policy": "majority-vote-with-senior-tiebreak"
+  },
+  "split_policy": {
+    "strategy": "group_and_time",
+    "train_window": "2026-01-02..2026-01-14",
+    "test_window": "2026-02-01..2026-02-18"
+  },
+  "items": [
+    {
+      "item_id": "item_train_sneaker_cobalt_v1",
+      "group_id": "grp_train_sneaker_cobalt",
+      "split": "train",
+      "captured_at": "2026-01-02",
+      "image_path": "images/train_sneaker_cobalt_v1.png",
+      "metadata": {"category": "footwear", "color": "blue", "shape": "shoe", "brand": "Apex", "price": 125, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_sneaker_cobalt_v2",
+      "group_id": "grp_train_sneaker_cobalt",
+      "split": "train",
+      "captured_at": "2026-01-03",
+      "image_path": "images/train_sneaker_cobalt_v2.png",
+      "metadata": {"category": "footwear", "color": "blue", "shape": "shoe", "brand": "Apex", "price": 125, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_boot_crimson_v1",
+      "group_id": "grp_train_boot_crimson",
+      "split": "train",
+      "captured_at": "2026-01-06",
+      "image_path": "images/train_boot_crimson_v1.png",
+      "metadata": {"category": "footwear", "color": "red", "shape": "boot", "brand": "Trail", "price": 165, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_boot_crimson_v2",
+      "group_id": "grp_train_boot_crimson",
+      "split": "train",
+      "captured_at": "2026-01-07",
+      "image_path": "images/train_boot_crimson_v2.png",
+      "metadata": {"category": "footwear", "color": "red", "shape": "boot", "brand": "Trail", "price": 165, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_tote_emerald_v1",
+      "group_id": "grp_train_tote_emerald",
+      "split": "train",
+      "captured_at": "2026-01-10",
+      "image_path": "images/train_tote_emerald_v1.png",
+      "metadata": {"category": "bags", "color": "green", "shape": "tote", "brand": "Atelier", "price": 140, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_tote_emerald_v2",
+      "group_id": "grp_train_tote_emerald",
+      "split": "train",
+      "captured_at": "2026-01-11",
+      "image_path": "images/train_tote_emerald_v2.png",
+      "metadata": {"category": "bags", "color": "green", "shape": "tote", "brand": "Atelier", "price": 140, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_mug_amber_v1",
+      "group_id": "grp_train_mug_amber",
+      "split": "train",
+      "captured_at": "2026-01-13",
+      "image_path": "images/train_mug_amber_v1.png",
+      "metadata": {"category": "home", "color": "orange", "shape": "mug", "brand": "Kiln", "price": 24, "in_stock": true}
+    },
+    {
+      "item_id": "item_train_mug_amber_v2",
+      "group_id": "grp_train_mug_amber",
+      "split": "train",
+      "captured_at": "2026-01-14",
+      "image_path": "images/train_mug_amber_v2.png",
+      "metadata": {"category": "home", "color": "orange", "shape": "mug", "brand": "Kiln", "price": 24, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_runner_blue_v1",
+      "group_id": "grp_test_runner_blue",
+      "split": "test",
+      "captured_at": "2026-02-01",
+      "image_path": "images/test_runner_blue_v1.png",
+      "metadata": {"category": "footwear", "color": "blue", "shape": "shoe", "brand": "Apex", "price": 130, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_runner_blue_v2",
+      "group_id": "grp_test_runner_blue",
+      "split": "test",
+      "captured_at": "2026-02-02",
+      "image_path": "images/test_runner_blue_v2.png",
+      "metadata": {"category": "footwear", "color": "blue", "shape": "shoe", "brand": "Apex", "price": 130, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_runner_red_v1",
+      "group_id": "grp_test_runner_red",
+      "split": "test",
+      "captured_at": "2026-02-03",
+      "image_path": "images/test_runner_red_v1.png",
+      "metadata": {"category": "footwear", "color": "red", "shape": "shoe", "brand": "Apex", "price": 145, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_runner_red_v2",
+      "group_id": "grp_test_runner_red",
+      "split": "test",
+      "captured_at": "2026-02-04",
+      "image_path": "images/test_runner_red_v2.png",
+      "metadata": {"category": "footwear", "color": "red", "shape": "shoe", "brand": "Apex", "price": 145, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_loafer_green_v1",
+      "group_id": "grp_test_loafer_green",
+      "split": "test",
+      "captured_at": "2026-02-05",
+      "image_path": "images/test_loafer_green_v1.png",
+      "metadata": {"category": "footwear", "color": "green", "shape": "shoe", "brand": "Veldt", "price": 110, "in_stock": false}
+    },
+    {
+      "item_id": "item_test_loafer_green_v2",
+      "group_id": "grp_test_loafer_green",
+      "split": "test",
+      "captured_at": "2026-02-06",
+      "image_path": "images/test_loafer_green_v2.png",
+      "metadata": {"category": "footwear", "color": "green", "shape": "shoe", "brand": "Veldt", "price": 110, "in_stock": false}
+    },
+    {
+      "item_id": "item_test_tote_blue_v1",
+      "group_id": "grp_test_tote_blue",
+      "split": "test",
+      "captured_at": "2026-02-07",
+      "image_path": "images/test_tote_blue_v1.png",
+      "metadata": {"category": "bags", "color": "blue", "shape": "tote", "brand": "Atelier", "price": 180, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_tote_blue_v2",
+      "group_id": "grp_test_tote_blue",
+      "split": "test",
+      "captured_at": "2026-02-08",
+      "image_path": "images/test_tote_blue_v2.png",
+      "metadata": {"category": "bags", "color": "blue", "shape": "tote", "brand": "Atelier", "price": 180, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_satchel_yellow_v1",
+      "group_id": "grp_test_satchel_yellow",
+      "split": "test",
+      "captured_at": "2026-02-09",
+      "image_path": "images/test_satchel_yellow_v1.png",
+      "metadata": {"category": "bags", "color": "yellow", "shape": "satchel", "brand": "Atelier", "price": 210, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_satchel_yellow_v2",
+      "group_id": "grp_test_satchel_yellow",
+      "split": "test",
+      "captured_at": "2026-02-10",
+      "image_path": "images/test_satchel_yellow_v2.png",
+      "metadata": {"category": "bags", "color": "yellow", "shape": "satchel", "brand": "Atelier", "price": 210, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_pack_teal_v1",
+      "group_id": "grp_test_pack_teal",
+      "split": "test",
+      "captured_at": "2026-02-11",
+      "image_path": "images/test_pack_teal_v1.png",
+      "metadata": {"category": "bags", "color": "teal", "shape": "backpack", "brand": "Trek", "price": 95, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_pack_teal_v2",
+      "group_id": "grp_test_pack_teal",
+      "split": "test",
+      "captured_at": "2026-02-12",
+      "image_path": "images/test_pack_teal_v2.png",
+      "metadata": {"category": "bags", "color": "teal", "shape": "backpack", "brand": "Trek", "price": 95, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_mug_orange_v1",
+      "group_id": "grp_test_mug_orange",
+      "split": "test",
+      "captured_at": "2026-02-14",
+      "image_path": "images/test_mug_orange_v1.png",
+      "metadata": {"category": "home", "color": "orange", "shape": "mug", "brand": "Kiln", "price": 28, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_mug_orange_v2",
+      "group_id": "grp_test_mug_orange",
+      "split": "test",
+      "captured_at": "2026-02-15",
+      "image_path": "images/test_mug_orange_v2.png",
+      "metadata": {"category": "home", "color": "orange", "shape": "mug", "brand": "Kiln", "price": 28, "in_stock": true}
+    },
+    {
+      "item_id": "item_test_lamp_purple_v1",
+      "group_id": "grp_test_lamp_purple",
+      "split": "test",
+      "captured_at": "2026-02-17",
+      "image_path": "images/test_lamp_purple_v1.png",
+      "metadata": {"category": "home", "color": "purple", "shape": "lamp", "brand": "Lumen", "price": 160, "in_stock": false}
+    },
+    {
+      "item_id": "item_test_lamp_purple_v2",
+      "group_id": "grp_test_lamp_purple",
+      "split": "test",
+      "captured_at": "2026-02-18",
+      "image_path": "images/test_lamp_purple_v2.png",
+      "metadata": {"category": "home", "color": "purple", "shape": "lamp", "brand": "Lumen", "price": 160, "in_stock": false}
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "q_train_txt_cobalt_sneaker",
+      "split": "train",
+      "captured_at": "2026-01-14",
+      "modality": "text",
+      "query": "blue running shoe",
+      "relevant_items": ["item_train_sneaker_cobalt_v1", "item_train_sneaker_cobalt_v2"],
+      "relevant_groups": ["grp_train_sneaker_cobalt"],
+      "hard_negative_items": ["item_train_boot_crimson_v1"],
+      "graded_relevance": {"item_train_sneaker_cobalt_v1": 3, "item_train_sneaker_cobalt_v2": 2, "item_train_boot_crimson_v1": 0},
+      "filter": {"category": "footwear"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_train_txt_crimson_boot",
+      "split": "train",
+      "captured_at": "2026-01-14",
+      "modality": "text",
+      "query": "red leather boot",
+      "relevant_items": ["item_train_boot_crimson_v1", "item_train_boot_crimson_v2"],
+      "relevant_groups": ["grp_train_boot_crimson"],
+      "hard_negative_items": ["item_train_sneaker_cobalt_v1"],
+      "graded_relevance": {"item_train_boot_crimson_v1": 3, "item_train_boot_crimson_v2": 2, "item_train_sneaker_cobalt_v1": 0},
+      "filter": {"category": "footwear"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_train_txt_emerald_tote",
+      "split": "train",
+      "captured_at": "2026-01-14",
+      "modality": "text",
+      "query": "green tote handbag",
+      "relevant_items": ["item_train_tote_emerald_v1", "item_train_tote_emerald_v2"],
+      "relevant_groups": ["grp_train_tote_emerald"],
+      "hard_negative_items": ["item_train_mug_amber_v1"],
+      "graded_relevance": {"item_train_tote_emerald_v1": 3, "item_train_tote_emerald_v2": 2, "item_train_mug_amber_v1": 0},
+      "filter": {"category": "bags"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_train_txt_amber_mug",
+      "split": "train",
+      "captured_at": "2026-01-14",
+      "modality": "text",
+      "query": "orange ceramic coffee mug",
+      "relevant_items": ["item_train_mug_amber_v1", "item_train_mug_amber_v2"],
+      "relevant_groups": ["grp_train_mug_amber"],
+      "hard_negative_items": ["item_train_tote_emerald_v1"],
+      "graded_relevance": {"item_train_mug_amber_v1": 3, "item_train_mug_amber_v2": 2, "item_train_tote_emerald_v1": 0},
+      "filter": {"category": "home"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_img_blue_runner",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_blue_runner.png",
+      "relevant_items": ["item_test_runner_blue_v1", "item_test_runner_blue_v2"],
+      "relevant_groups": ["grp_test_runner_blue"],
+      "hard_negative_items": ["item_test_tote_blue_v1", "item_test_runner_red_v1"],
+      "graded_relevance": {
+        "item_test_runner_blue_v1": 3,
+        "item_test_runner_blue_v2": 2,
+        "item_test_tote_blue_v1": 0,
+        "item_test_runner_red_v1": 0
+      },
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_img_red_runner",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_red_runner.png",
+      "relevant_items": ["item_test_runner_red_v1", "item_test_runner_red_v2"],
+      "relevant_groups": ["grp_test_runner_red"],
+      "hard_negative_items": ["item_test_runner_blue_v1", "item_test_loafer_green_v1"],
+      "graded_relevance": {
+        "item_test_runner_red_v1": 3,
+        "item_test_runner_red_v2": 2,
+        "item_test_runner_blue_v1": 0,
+        "item_test_loafer_green_v1": 0
+      },
+      "filter": {"category": "footwear"},
+      "group_by": true,
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_img_blue_tote",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_blue_tote.png",
+      "relevant_items": ["item_test_tote_blue_v1", "item_test_tote_blue_v2"],
+      "relevant_groups": ["grp_test_tote_blue"],
+      "hard_negative_items": ["item_test_runner_blue_v1", "item_test_satchel_yellow_v1"],
+      "graded_relevance": {
+        "item_test_tote_blue_v1": 3,
+        "item_test_tote_blue_v2": 2,
+        "item_test_runner_blue_v1": 0,
+        "item_test_satchel_yellow_v1": 0
+      },
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_img_yellow_satchel",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_yellow_satchel.png",
+      "relevant_items": ["item_test_satchel_yellow_v1", "item_test_satchel_yellow_v2"],
+      "relevant_groups": ["grp_test_satchel_yellow"],
+      "hard_negative_items": ["item_test_tote_blue_v1"],
+      "graded_relevance": {
+        "item_test_satchel_yellow_v1": 3,
+        "item_test_satchel_yellow_v2": 2,
+        "item_test_tote_blue_v1": 0
+      },
+      "filter": {"brand": "Atelier", "price": {"$gte": 190}},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.33, "adjudicated": true}
+    },
+    {
+      "query_id": "q_test_img_orange_mug",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_orange_mug.png",
+      "relevant_items": ["item_test_mug_orange_v1", "item_test_mug_orange_v2"],
+      "relevant_groups": ["grp_test_mug_orange"],
+      "hard_negative_items": ["item_test_lamp_purple_v1"],
+      "graded_relevance": {
+        "item_test_mug_orange_v1": 3,
+        "item_test_mug_orange_v2": 2,
+        "item_test_lamp_purple_v1": 0
+      },
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_img_purple_lamp",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "image",
+      "image_path": "images/q_test_img_purple_lamp.png",
+      "relevant_items": ["item_test_lamp_purple_v1", "item_test_lamp_purple_v2"],
+      "relevant_groups": ["grp_test_lamp_purple"],
+      "hard_negative_items": ["item_test_mug_orange_v1"],
+      "graded_relevance": {
+        "item_test_lamp_purple_v1": 3,
+        "item_test_lamp_purple_v2": 2,
+        "item_test_mug_orange_v1": 0
+      },
+      "filter": {"category": "home", "in_stock": false},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_blue_runner",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "blue running shoe",
+      "relevant_items": ["item_test_runner_blue_v1", "item_test_runner_blue_v2"],
+      "relevant_groups": ["grp_test_runner_blue"],
+      "hard_negative_items": ["item_test_tote_blue_v1", "item_test_runner_red_v1"],
+      "graded_relevance": {
+        "item_test_runner_blue_v1": 3,
+        "item_test_runner_blue_v2": 2,
+        "item_test_tote_blue_v1": 0,
+        "item_test_runner_red_v1": 0
+      },
+      "filter": {"category": "footwear"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_red_apex",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "red sneaker shoe",
+      "relevant_items": ["item_test_runner_red_v1", "item_test_runner_red_v2"],
+      "relevant_groups": ["grp_test_runner_red"],
+      "hard_negative_items": ["item_test_runner_blue_v1", "item_test_loafer_green_v1"],
+      "graded_relevance": {
+        "item_test_runner_red_v1": 3,
+        "item_test_runner_red_v2": 2,
+        "item_test_runner_blue_v1": 0,
+        "item_test_loafer_green_v1": 0
+      },
+      "filter": {"brand": "Apex", "price": {"$lte": 150}},
+      "group_by": true,
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_green_footwear",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "green casual shoe",
+      "relevant_items": ["item_test_loafer_green_v1", "item_test_loafer_green_v2"],
+      "relevant_groups": ["grp_test_loafer_green"],
+      "hard_negative_items": ["item_test_pack_teal_v1"],
+      "graded_relevance": {
+        "item_test_loafer_green_v1": 3,
+        "item_test_loafer_green_v2": 2,
+        "item_test_pack_teal_v1": 0
+      },
+      "filter": {"category": "footwear", "in_stock": false},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.33, "adjudicated": true}
+    },
+    {
+      "query_id": "q_test_txt_blue_tote",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "blue handbag tote",
+      "relevant_items": ["item_test_tote_blue_v1", "item_test_tote_blue_v2"],
+      "relevant_groups": ["grp_test_tote_blue"],
+      "hard_negative_items": ["item_test_runner_blue_v1", "item_test_pack_teal_v1"],
+      "graded_relevance": {
+        "item_test_tote_blue_v1": 3,
+        "item_test_tote_blue_v2": 2,
+        "item_test_runner_blue_v1": 0,
+        "item_test_pack_teal_v1": 0
+      },
+      "filter": {"category": "bags"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_atelier_bag",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "yellow leather satchel handbag",
+      "relevant_items": ["item_test_satchel_yellow_v1", "item_test_satchel_yellow_v2"],
+      "relevant_groups": ["grp_test_satchel_yellow"],
+      "hard_negative_items": ["item_test_tote_blue_v1"],
+      "graded_relevance": {
+        "item_test_satchel_yellow_v1": 3,
+        "item_test_satchel_yellow_v2": 2,
+        "item_test_tote_blue_v1": 0
+      },
+      "filter": {"brand": "Atelier", "price": {"$in": [180, 210]}},
+      "group_by": true,
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_teal_pack",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "teal backpack bag",
+      "relevant_items": ["item_test_pack_teal_v1", "item_test_pack_teal_v2"],
+      "relevant_groups": ["grp_test_pack_teal"],
+      "hard_negative_items": ["item_test_tote_blue_v1"],
+      "graded_relevance": {
+        "item_test_pack_teal_v1": 3,
+        "item_test_pack_teal_v2": 2,
+        "item_test_tote_blue_v1": 0
+      },
+      "filter": {"category": "bags", "price": {"$lte": 120}},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_orange_mug",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "orange ceramic coffee mug",
+      "relevant_items": ["item_test_mug_orange_v1", "item_test_mug_orange_v2"],
+      "relevant_groups": ["grp_test_mug_orange"],
+      "hard_negative_items": ["item_test_lamp_purple_v1"],
+      "graded_relevance": {
+        "item_test_mug_orange_v1": 3,
+        "item_test_mug_orange_v2": 2,
+        "item_test_lamp_purple_v1": 0
+      },
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_purple_lamp",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "purple table lamp shade",
+      "relevant_items": ["item_test_lamp_purple_v1", "item_test_lamp_purple_v2"],
+      "relevant_groups": ["grp_test_lamp_purple"],
+      "hard_negative_items": ["item_test_mug_orange_v1"],
+      "graded_relevance": {
+        "item_test_lamp_purple_v1": 3,
+        "item_test_lamp_purple_v2": 2,
+        "item_test_mug_orange_v1": 0
+      },
+      "filter": {"category": "home"},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.33, "adjudicated": true}
+    },
+    {
+      "query_id": "q_test_txt_empty_stock",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "blue running shoe",
+      "relevant_items": [],
+      "relevant_groups": [],
+      "hard_negative_items": ["item_test_runner_blue_v1"],
+      "filter": {"category": "footwear", "color": "blue", "in_stock": false},
+      "expected_outcome": {"empty": true},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    },
+    {
+      "query_id": "q_test_txt_empty_price",
+      "split": "test",
+      "captured_at": "2026-02-19",
+      "modality": "text",
+      "query": "orange ceramic coffee mug",
+      "relevant_items": [],
+      "relevant_groups": [],
+      "hard_negative_items": ["item_test_mug_orange_v1"],
+      "filter": {"category": "home", "price": {"$gt": 500}},
+      "expected_outcome": {"empty": true},
+      "annotation": {"annotator_count": 3, "disagreement_rate": 0.0}
+    }
+  ]
+}
