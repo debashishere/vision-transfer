@@ -1,0 +1,13 @@
+{
+  "schema_version": "training-pairs-v1",
+  "dataset_version": "representative-train-pairs-2026-01",
+  "collection_id": "representative_catalog",
+  "epochs": 10,
+  "learning_rate": 0.01,
+  "training_pairs": [
+    {"pair_id": "rep-train-001", "item_id": "item_train_sneaker_cobalt_v1", "text": "blue running shoe"},
+    {"pair_id": "rep-train-002", "item_id": "item_train_boot_crimson_v1", "text": "red leather boot"},
+    {"pair_id": "rep-train-003", "item_id": "item_train_tote_emerald_v1", "text": "green tote handbag"},
+    {"pair_id": "rep-train-004", "item_id": "item_train_mug_amber_v1", "text": "orange ceramic coffee mug"}
+  ]
+}
