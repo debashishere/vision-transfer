@@ -4,10 +4,10 @@
 
 **Blocked by:** 04: Vision Enricher Seam and Best-Effort Ingestion Metadata Enrichment
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] Implements a Mirage `Vision Enricher` adapter that maps single-pass perception outputs (detected objects, OCR text, scene description) into a consistent `Item Metadata` structure
-- [ ] Isolates optional Mirage runtime dependencies so the core service boots and runs cleanly when Mirage weights or runtime packages are not installed
-- [ ] Surfaces runtime availability status for Mirage in `GET /models` and rejects binding an unavailable runtime cleanly at collection creation or via clear diagnostics
-- [ ] Ingested items enriched by the Mirage plugin can be filtered and retrieved using metadata filters on search endpoints
-- [ ] Unit and integration tests verify output normalization, unavailable-runtime handling, and end-to-end metadata-filtered search with a test/mocked Mirage runtime
+- [x] Implements a Mirage `Vision Enricher` adapter that maps single-pass perception outputs (detected objects, OCR text, scene description) into a consistent `Item Metadata` structure
+- [x] Isolates optional Mirage runtime dependencies so the core service boots and runs cleanly when Mirage weights or runtime packages are not installed
+- [x] Surfaces runtime availability status for Mirage in `GET /models` and rejects binding an unavailable runtime cleanly at collection creation or via clear diagnostics
+- [x] Ingested items enriched by the Mirage plugin can be filtered and retrieved using metadata filters on search endpoints
+- [x] Unit and integration tests verify output normalization, unavailable-runtime handling, and end-to-end metadata-filtered search with a test/mocked Mirage runtime

@@ -354,12 +354,19 @@ async def test_mcp_server_stdio_subprocess_e2e(tmp_path):
             # 2. List tools and inspect JSON schemas
             tools_result = await session.list_tools()
             tool_map = {t.name: t for t in tools_result.tools}
+            assert "list_models" in tool_map
+            assert "create_collection" in tool_map
             assert "list_collections" in tool_map
             assert "semantic_text_search" in tool_map
             assert "visual_search" in tool_map
             assert "ingest_items" in tool_map
 
             # Check schemas
+            create_coll_schema = tool_map["create_collection"].input_schema
+            assert "collection_id" in create_coll_schema["properties"]
+            assert "embedding_model_id" in create_coll_schema["properties"]
+            assert "vision_enricher_id" in create_coll_schema["properties"]
+
             sem_search_schema = tool_map["semantic_text_search"].input_schema
             assert "collection_id" in sem_search_schema["properties"]
             assert "query_text" in sem_search_schema["properties"]
@@ -374,7 +381,13 @@ async def test_mcp_server_stdio_subprocess_e2e(tmp_path):
             assert "collection_id" in ingest_schema["properties"]
             assert "items" in ingest_schema["properties"]
 
-            # 3. Call tool over stdio
+            # 3. Call tools over stdio
+            models_res = await session.call_tool("list_models", {})
+            assert not models_res.is_error
+            models_payload = json.loads(models_res.content[0].text)
+            assert models_payload["status"] == "success"
+            assert any(m["model_id"] == "openai/clip-vit-base-patch32" for m in models_payload["models"])
+
             call_res = await session.call_tool("list_collections", {})
             assert not call_res.is_error
             content = call_res.content[0].text

@@ -3,7 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from service.quality_gate import QualityGateFailure, build_quality_gate_artifact, main as quality_gate_main, run_quality_gate
+from service.quality_gate import (
+    QualityGateFailure,
+    main as quality_gate_main,
+    run_manifest_quality_gate,
+    run_quality_gate,
+)
 
 
 def test_quality_gate_publishes_artifact_and_fails_on_protected_regression(tmp_path: Path):
@@ -74,9 +79,15 @@ def test_quality_gate_includes_all_required_identifiers_and_passes_when_metrics_
     assert json.loads(artifact_path.read_text()) == artifact
 
 
-def test_quality_gate_checks_regression_against_expected_and_tolerance(tmp_path: Path):
-    expected = json.loads(Path("ci/fixtures/fast-evaluation.json").read_text(encoding="utf-8"))
-
+def test_quality_gate_passes_within_baseline_tolerance(tmp_path: Path):
+    expected = {
+        "dataset_version": "smoke-v1",
+        "metrics": {
+            "recall_at_1_by_modality": {"text": 1.0, "image": 1.0},
+            "filter_correctness": 1.0,
+            "test_pass_rate": 1.0,
+        },
+    }
     within_tolerance = {
         "dataset_version": "smoke-v1",
         "metrics": {
@@ -85,6 +96,7 @@ def test_quality_gate_checks_regression_against_expected_and_tolerance(tmp_path:
             "test_pass_rate": 1.0,
         },
     }
+
     artifact = run_quality_gate(
         evaluation=within_tolerance,
         output_path=tmp_path / "pass.json",
@@ -93,6 +105,16 @@ def test_quality_gate_checks_regression_against_expected_and_tolerance(tmp_path:
     )
     assert artifact["gate"]["passed"] is True
 
+
+def test_quality_gate_fails_beyond_baseline_tolerance(tmp_path: Path):
+    expected = {
+        "dataset_version": "smoke-v1",
+        "metrics": {
+            "recall_at_1_by_modality": {"text": 1.0, "image": 1.0},
+            "filter_correctness": 1.0,
+            "test_pass_rate": 1.0,
+        },
+    }
     beyond_tolerance = {
         "dataset_version": "smoke-v1",
         "metrics": {
@@ -101,6 +123,7 @@ def test_quality_gate_checks_regression_against_expected_and_tolerance(tmp_path:
             "test_pass_rate": 1.0,
         },
     }
+
     with pytest.raises(QualityGateFailure) as failure:
         run_quality_gate(
             evaluation=beyond_tolerance,
@@ -116,76 +139,131 @@ def test_quality_gate_checks_regression_against_expected_and_tolerance(tmp_path:
     assert violation["observed"] == 0.90
 
 
-def _install_deterministic_color_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
-    import numpy as np
-    from core.engine import engine
+def test_quality_gate_enforces_expected_protected_threshold_as_hard_floor_despite_tolerance(
+    tmp_path: Path,
+):
+    expected = {
+        "dataset_version": "smoke-v1",
+        "metrics": {
+            "recall_at_1_by_modality": {"text": 1.0, "image": 1.0},
+            "filter_correctness": 1.0,
+            "test_pass_rate": 1.0,
+        },
+        "protected_thresholds": {
+            "text_recall_at_1": 0.98,
+        },
+    }
+    evaluation = {
+        "dataset_version": "smoke-v1",
+        "metrics": {
+            "recall_at_1_by_modality": {"text": 0.96, "image": 1.0},
+            "filter_correctness": 1.0,
+            "test_pass_rate": 1.0,
+        },
+    }
 
-    def _color_vector(color: str) -> np.ndarray:
-        vec = np.zeros(512, dtype=np.float32)
-        index = {"blue": 0, "red": 1, "green": 2}[color]
-        vec[index] = 1.0
-        return vec
+    with pytest.raises(QualityGateFailure) as failure:
+        run_quality_gate(
+            evaluation=evaluation,
+            output_path=tmp_path / "floor-fail.json",
+            expected=expected,
+            tolerance=0.05,
+        )
 
-    def fake_text_embedding(text: str):
-        lowered = text.lower()
-        for color in ("blue", "red", "green"):
-            if color in lowered:
-                return _color_vector(color)
-        return np.zeros(512, dtype=np.float32)
-
-    def fake_image_embedding(image):
-        r, g, b = image.getpixel((0, 0))[:3]
-        if b >= r and b >= g and b > 0:
-            return _color_vector("blue")
-        if r >= g and r >= b and r > 0:
-            return _color_vector("red")
-        if g >= r and g >= b and g > 0:
-            return _color_vector("green")
-        return np.zeros(512, dtype=np.float32)
-
-    monkeypatch.setattr(engine, "initialize", lambda *args, **kwargs: None)
-    monkeypatch.setattr(engine, "get_text_embedding", fake_text_embedding)
-    monkeypatch.setattr(engine, "get_embedding", fake_image_embedding)
+    violation = failure.value.artifact["gate"]["violations"][0]
+    assert violation["metric"] == "text_recall_at_1"
+    assert violation["threshold"] == 0.98
 
 
-def test_quality_gate_cli_runs_manifest_and_fails_on_failing_fixture(
+def test_quality_gate_resolves_git_commit_from_head_even_when_github_sha_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    _install_deterministic_color_embeddings(monkeypatch)
+    import subprocess
 
-    passing_output = tmp_path / "artifacts" / "passing-gate.json"
-    exit_code = quality_gate_main(
-        [
-            "--manifest",
-            "ci/fixtures/smoke-manifest.json",
-            "--expected",
-            "ci/fixtures/fast-evaluation.json",
-            "--output",
-            str(passing_output),
-            "--adapter-version",
-            "none",
-            "--git-commit",
-            "cafebabe",
-        ]
+    expected_head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    monkeypatch.setenv("GITHUB_SHA", "env-fallback-sha")
+    evaluation = {
+        "dataset_version": "smoke-v1",
+        "metrics": {
+            "recall_at_1_by_modality": {"text": 1.0, "image": 1.0},
+            "filter_correctness": 1.0,
+            "test_pass_rate": 1.0,
+        },
+    }
+
+    artifact = run_quality_gate(
+        evaluation=evaluation,
+        output_path=tmp_path / "gate.json",
     )
-    assert exit_code == 0
-    passing_artifact = json.loads(passing_output.read_text(encoding="utf-8"))
-    assert passing_artifact["gate"]["passed"] is True
-    assert passing_artifact["identifiers"]["dataset_version"] == "smoke-v1"
-    assert passing_artifact["identifiers"]["adapter_version"] == "none"
-    assert passing_artifact["identifiers"]["git_commit"] == "cafebabe"
-    assert passing_artifact["metrics"] == {
+
+    assert artifact["identifiers"]["git_commit"] == expected_head
+
+
+class _DeterministicColorEmbedder:
+    model_name = "deterministic-color-test-v1"
+    dimension = 512
+    model = object()
+
+    def initialize(self) -> None:
+        return None
+
+    def get_text_embedding(self, text: str):
+        import numpy as np
+
+        vec = np.zeros(512, dtype=np.float32)
+        lowered = text.lower()
+        for index, color in enumerate(("blue", "red", "green")):
+            if color in lowered:
+                vec[index] = 1.0
+                return vec
+        return vec
+
+    def get_embedding(self, image):
+        import numpy as np
+
+        vec = np.zeros(512, dtype=np.float32)
+        r, g, b = image.getpixel((0, 0))[:3]
+        if b >= r and b >= g and b > 0:
+            vec[0] = 1.0
+        elif r >= g and r >= b and r > 0:
+            vec[1] = 1.0
+        elif g >= r and g >= b and g > 0:
+            vec[2] = 1.0
+        return vec
+
+
+def test_run_manifest_quality_gate_evaluates_smoke_fixture_with_injected_embedder(tmp_path: Path):
+    expected = json.loads(Path("ci/fixtures/fast-evaluation.json").read_text(encoding="utf-8"))
+    artifact_path = tmp_path / "artifacts" / "quality-gate.json"
+    eval_output_path = tmp_path / "artifacts" / "smoke-evaluation.json"
+
+    artifact = run_manifest_quality_gate(
+        manifest_path="ci/fixtures/smoke-manifest.json",
+        output_path=artifact_path,
+        evaluation_output_path=eval_output_path,
+        expected=expected,
+        identifiers={"adapter_version": "none", "git_commit": "cafebabe"},
+        embedder=_DeterministicColorEmbedder(),
+    )
+
+    assert artifact["gate"]["passed"] is True
+    assert artifact["identifiers"]["model_version"] == "deterministic-color-test-v1"
+    assert artifact["identifiers"]["adapter_version"] == "none"
+    assert artifact["identifiers"]["git_commit"] == "cafebabe"
+    assert artifact["metrics"] == {
         "image_recall_at_1": 1.0,
         "text_recall_at_1": 1.0,
         "filter_correctness": 1.0,
         "test_pass_rate": 1.0,
     }
+    assert eval_output_path.exists()
 
-    # Deliberately break a query in a copy of the smoke manifest
+
+def test_run_manifest_quality_gate_fails_on_broken_fixture(tmp_path: Path):
+    expected = json.loads(Path("ci/fixtures/fast-evaluation.json").read_text(encoding="utf-8"))
     broken_manifest = json.loads(Path("ci/fixtures/smoke-manifest.json").read_text(encoding="utf-8"))
-    broken_manifest["items"][0]["image_path"] = str(Path("ci/fixtures/images/blue.png").resolve())
-    broken_manifest["items"][1]["image_path"] = str(Path("ci/fixtures/images/red.png").resolve())
-    broken_manifest["items"][2]["image_path"] = str(Path("ci/fixtures/images/green.png").resolve())
+    for item in broken_manifest["items"]:
+        item["image_path"] = str((Path("ci/fixtures") / item["image_path"]).resolve())
     for query in broken_manifest["queries"]:
         if "image_path" in query:
             query["image_path"] = str((Path("ci/fixtures") / query["image_path"]).resolve())
@@ -194,35 +272,228 @@ def test_quality_gate_cli_runs_manifest_and_fails_on_failing_fixture(
 
     broken_manifest_path = tmp_path / "broken-manifest.json"
     broken_manifest_path.write_text(json.dumps(broken_manifest), encoding="utf-8")
-
     failing_output = tmp_path / "artifacts" / "failing-gate.json"
-    failing_exit = quality_gate_main(
+
+    with pytest.raises(QualityGateFailure) as failure:
+        run_manifest_quality_gate(
+            manifest_path=broken_manifest_path,
+            output_path=failing_output,
+            expected=expected,
+            identifiers={"git_commit": "cafebabe"},
+            embedder=_DeterministicColorEmbedder(),
+        )
+
+    assert failure.value.artifact["gate"]["passed"] is False
+    violated_metrics = {v["metric"] for v in failure.value.artifact["gate"]["violations"]}
+    assert "text_recall_at_1" in violated_metrics
+    assert "test_pass_rate" in violated_metrics
+    assert json.loads(failing_output.read_text(encoding="utf-8")) == failure.value.artifact
+
+
+def test_quality_gate_cli_subprocess_passes_on_valid_evaluation(tmp_path: Path):
+    import subprocess
+    import sys
+
+    eval_path = tmp_path / "eval.json"
+    output_path = tmp_path / "gate.json"
+    eval_path.write_text(
+        json.dumps(
+            {
+                "dataset_version": "smoke-v1",
+                "model_version": "clip-v1",
+                "metrics": {
+                    "recall_at_1_by_modality": {"image": 1.0, "text": 1.0},
+                    "filter_correctness": 1.0,
+                    "test_pass_rate": 1.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
         [
-            "--manifest",
-            str(broken_manifest_path),
+            sys.executable,
+            "-m",
+            "service.quality_gate",
+            "--evaluation",
+            str(eval_path),
             "--expected",
             "ci/fixtures/fast-evaluation.json",
             "--output",
-            str(failing_output),
+            str(output_path),
+            "--adapter-version",
+            "none",
             "--git-commit",
-            "cafebabe",
+            "deadbeef",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0
+    artifact = json.loads(output_path.read_text(encoding="utf-8"))
+    assert artifact["gate"]["passed"] is True
+    assert artifact["identifiers"]["git_commit"] == "deadbeef"
+
+
+def test_quality_gate_cli_subprocess_exits_nonzero_and_reports_violations_to_stderr(
+    tmp_path: Path,
+):
+    import subprocess
+    import sys
+
+    eval_path = tmp_path / "eval.json"
+    output_path = tmp_path / "gate.json"
+    eval_path.write_text(
+        json.dumps(
+            {
+                "dataset_version": "smoke-v1",
+                "model_version": "clip-v1",
+                "metrics": {
+                    "recall_at_1_by_modality": {"image": 1.0, "text": 0.5},
+                    "filter_correctness": 1.0,
+                    "test_pass_rate": 1.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "service.quality_gate",
+            "--evaluation",
+            str(eval_path),
+            "--expected",
+            "ci/fixtures/fast-evaluation.json",
+            "--output",
+            str(output_path),
+            "--git-commit",
+            "deadbeef",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 1
+    assert "text_recall_at_1" in completed.stderr
+    assert json.loads(output_path.read_text(encoding="utf-8"))["gate"]["passed"] is False
+
+
+def test_quality_gate_cli_applies_threshold_and_metric_tolerance_flags(tmp_path: Path):
+    eval_path = tmp_path / "eval.json"
+    expected_path = tmp_path / "expected.json"
+    output_path = tmp_path / "gate.json"
+    eval_path.write_text(
+        json.dumps(
+            {
+                "dataset_version": "bench-v1",
+                "metrics": {
+                    "recall_at_1_by_modality": {"image": 1.0, "text": 0.92},
+                    "filter_correctness": 1.0,
+                    "test_pass_rate": 1.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected_path.write_text(
+        json.dumps(
+            {
+                "dataset_version": "bench-v1",
+                "metrics": {
+                    "recall_at_1_by_modality": {"image": 1.0, "text": 0.95},
+                    "filter_correctness": 1.0,
+                    "test_pass_rate": 1.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = quality_gate_main(
+        [
+            "--evaluation",
+            str(eval_path),
+            "--expected",
+            str(expected_path),
+            "--output",
+            str(output_path),
+            "--threshold",
+            "text_recall_at_1=0.90",
+            "--metric-tolerance",
+            "text_recall_at_1=0.04",
+            "--git-commit",
+            "abc123",
         ]
     )
-    assert failing_exit == 1
-    failing_artifact = json.loads(failing_output.read_text(encoding="utf-8"))
-    assert failing_artifact["gate"]["passed"] is False
-    violated_metrics = {v["metric"] for v in failing_artifact["gate"]["violations"]}
-    assert "text_recall_at_1" in violated_metrics
-    assert "test_pass_rate" in violated_metrics
+
+    assert exit_code == 0
+    artifact = json.loads(output_path.read_text(encoding="utf-8"))
+    assert artifact["thresholds"]["text_recall_at_1"] == pytest.approx(0.91)
+    assert artifact["tolerances"]["text_recall_at_1"] == 0.04
 
 
-def test_ci_workflow_runs_fast_fixture_evaluator_and_separates_private_benchmark():
-    workflow_text = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "fast-fixture:" in workflow_text
-    assert "private-benchmark:" in workflow_text
-    assert "RUN_PRIVATE_BENCHMARK" in workflow_text
-    assert "service.quality_gate" in workflow_text
-    assert "--manifest ci/fixtures/smoke-manifest.json" in workflow_text
-    assert "--expected ci/fixtures/fast-evaluation.json" in workflow_text
-    assert "actions/upload-artifact@v4" in workflow_text
-    assert "artifacts/quality-gate.json" in workflow_text
+def test_quality_gate_cli_rejects_malformed_threshold_flag(tmp_path: Path):
+    eval_path = tmp_path / "eval.json"
+    eval_path.write_text(json.dumps({"metrics": {}}), encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        quality_gate_main(
+            [
+                "--evaluation",
+                str(eval_path),
+                "--output",
+                str(tmp_path / "gate.json"),
+                "--threshold",
+                "not_key_value",
+            ]
+        )
+
+
+def test_quality_gate_rejects_negative_tolerance(tmp_path: Path):
+    with pytest.raises(ValueError, match="non-negative"):
+        run_quality_gate(
+            evaluation={"metrics": {}},
+            output_path=tmp_path / "gate.json",
+            tolerance=-0.05,
+        )
+
+
+def test_ci_workflow_runs_fast_fixture_gate_and_separates_private_benchmark():
+    import yaml
+
+    workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    assert "fast-fixture" in jobs
+    assert "private-benchmark" in jobs
+    assert "RUN_PRIVATE_BENCHMARK" in str(jobs["private-benchmark"].get("if", ""))
+
+    fast_steps = jobs["fast-fixture"]["steps"]
+    gate_step = next(
+        (step for step in fast_steps if "service.quality_gate" in str(step.get("run", ""))),
+        None,
+    )
+    assert gate_step is not None
+    gate_cmd = gate_step["run"]
+    assert "ci/fixtures/smoke-manifest.json" in gate_cmd
+    assert "ci/fixtures/fast-evaluation.json" in gate_cmd
+    assert Path("ci/fixtures/smoke-manifest.json").exists()
+    assert Path("ci/fixtures/fast-evaluation.json").exists()
+
+    upload_step = next(
+        (
+            step
+            for step in fast_steps
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        ),
+        None,
+    )
+    assert upload_step is not None
+    assert "artifacts/" in str(upload_step.get("with", {}).get("path", ""))

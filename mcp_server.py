@@ -5,17 +5,99 @@ import time
 from typing import Any, Dict, List, Optional
 from mcp.server.mcpserver import MCPServer
 from core.collection_manager import collection_manager
+from core.enrichment import enrich_item_metadata_best_effort
 from core.engine import engine
+from core.model_registry import UnknownModelError, UnsupportedModalityError, model_registry
 from core.observability import emit_event, observe_histogram, record_embedding_latency, track_request
 
 server = MCPServer("vision-transfer")
 
 
 @server.tool()
+async def list_models() -> str:
+    """List available Embedding Providers and Vision Enrichers with capabilities and load status."""
+    with track_request("mcp", "list_models"):
+        return json.dumps(
+            {
+                "status": "success",
+                "default_embedding_model": model_registry.default_model_id,
+                "models": model_registry.list_models(),
+            },
+            indent=2,
+        )
+
+
+@server.tool()
+async def create_collection(
+    collection_id: str,
+    description: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    embedding_model_id: Optional[str] = None,
+    vision_enricher_id: Optional[str] = None,
+) -> str:
+    """Create a collection bound to an Embedding Provider and optional Vision Enricher."""
+    with track_request("mcp", "create_collection"):
+        try:
+            coll = collection_manager.create_collection(
+                collection_id=collection_id,
+                description=description,
+                metadata=metadata,
+                embedding_model_id=embedding_model_id,
+                vision_enricher_id=vision_enricher_id,
+            )
+            provider = model_registry.resolve_embedding_provider(coll.embedding_model_id)
+            return json.dumps(
+                {
+                    "status": "success",
+                    "collection_id": coll.collection_id,
+                    "embedding_model_id": coll.embedding_model_id,
+                    "dimension": coll.dimension,
+                    "supports_text": bool(provider.supports_text),
+                    "vision_enricher_id": coll.vision_enricher_id,
+                    "message": "Collection created successfully.",
+                },
+                indent=2,
+            )
+        except ValueError as e:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_type": "validation_error",
+                    "error": str(e),
+                },
+                indent=2,
+            )
+
+
+def _resolve_supports_text(embedding_model_id: Optional[str]) -> Optional[bool]:
+    if not embedding_model_id:
+        return None
+    try:
+        return bool(model_registry.resolve_embedding_provider(embedding_model_id).supports_text)
+    except UnknownModelError:
+        return None
+
+
+def _collection_binding_fields(coll: Any) -> Dict[str, Any]:
+    return {
+        "embedding_model_id": coll.embedding_model_id,
+        "dimension": coll.dimension,
+        "vision_enricher_id": coll.vision_enricher_id,
+        "supports_text": _resolve_supports_text(coll.embedding_model_id),
+    }
+
+
+@server.tool()
 async def list_collections() -> str:
     """List all available collections, item counts, and status summaries."""
     with track_request("mcp", "list_collections"):
-        collections = collection_manager.list_collections()
+        collections = []
+        for summary in collection_manager.list_collections():
+            enriched_summary = dict(summary)
+            enriched_summary["supports_text"] = _resolve_supports_text(
+                summary.get("embedding_model_id")
+            )
+            collections.append(enriched_summary)
         return json.dumps(collections, indent=2)
 
 
@@ -89,6 +171,53 @@ async def semantic_text_search(
                 indent=2,
             )
 
+        def _unsupported_text_response(detail: str) -> str:
+            emit_event(
+                "search_failed",
+                request_id=request_id,
+                collection_id=collection_id,
+                query_modality="text",
+                adapter_version=coll.adapter_version,
+                error_type="unsupported_modality",
+                error=detail,
+                result_count=0,
+                duration_ms=(time.perf_counter() - start) * 1000,
+            )
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_type": "unsupported_modality",
+                    "collection_id": collection_id,
+                    "embedding_model_id": coll.embedding_model_id,
+                    "dimension": coll.dimension,
+                    "vision_enricher_id": coll.vision_enricher_id,
+                    "supports_text": False,
+                    "error": detail,
+                    "results": [],
+                },
+                indent=2,
+            )
+
+        try:
+            provider = model_registry.resolve_embedding_provider(coll.embedding_model_id)
+        except UnknownModelError as e:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_type": "unknown_model",
+                    "collection_id": collection_id,
+                    "embedding_model_id": coll.embedding_model_id,
+                    "error": str(e),
+                    "results": [],
+                },
+                indent=2,
+            )
+        if not provider.supports_text:
+            return _unsupported_text_response(
+                f"Collection '{collection_id}' is bound to image-only embedding model "
+                f"'{coll.embedding_model_id}' and does not support text search."
+            )
+
         if coll.total_items == 0:
             elapsed_s = time.perf_counter() - start
             observe_histogram(
@@ -110,6 +239,7 @@ async def semantic_text_search(
                 {
                     "status": "success",
                     "collection_id": collection_id,
+                    **_collection_binding_fields(coll),
                     "query_modality": "text",
                     "query_text": query_text,
                     "total_results": 0,
@@ -120,8 +250,11 @@ async def semantic_text_search(
 
         try:
             emb_start = time.perf_counter()
-            query_vector = engine.get_text_embedding(query_text)
-            record_embedding_latency("text", engine.model_name, time.perf_counter() - emb_start)
+            provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+            query_vector = provider.embed_text(query_text)
+            record_embedding_latency("text", provider.model_id, time.perf_counter() - emb_start)
+        except UnsupportedModalityError as e:
+            return _unsupported_text_response(str(e))
         except Exception as e:
             emit_event(
                 "search_failed",
@@ -191,6 +324,7 @@ async def semantic_text_search(
             {
                 "status": "success",
                 "collection_id": collection_id,
+                **_collection_binding_fields(coll),
                 "query_modality": "text",
                 "query_text": query_text,
                 "total_results": len(results),
@@ -296,6 +430,7 @@ async def visual_search(
                 {
                     "status": "success",
                     "collection_id": collection_id,
+                    **_collection_binding_fields(coll),
                     "query_modality": "image",
                     "total_results": 0,
                     "results": [],
@@ -380,8 +515,9 @@ async def visual_search(
 
         try:
             emb_start = time.perf_counter()
-            query_vector = engine.get_embedding(image)
-            record_embedding_latency("image", engine.model_name, time.perf_counter() - emb_start)
+            provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+            query_vector = provider.embed_image(image)
+            record_embedding_latency("image", provider.model_id, time.perf_counter() - emb_start)
         except Exception as e:
             emit_event(
                 "search_failed",
@@ -451,6 +587,7 @@ async def visual_search(
             {
                 "status": "success",
                 "collection_id": collection_id,
+                **_collection_binding_fields(coll),
                 "query_modality": "image",
                 "image_source": image_path if image_path else image_url,
                 "total_results": len(results),
@@ -514,6 +651,8 @@ async def ingest_items(
         group_ids = []
         metadatas = []
         failed_items = []
+        warnings: List[Dict[str, Any]] = []
+        provider = None
 
         async with httpx.AsyncClient() as http_client:
             for idx, item in enumerate(items):
@@ -629,13 +768,23 @@ async def ingest_items(
 
                 try:
                     emb_start = time.perf_counter()
-                    vec = engine.get_embedding(image)
-                    record_embedding_latency("image", engine.model_name, time.perf_counter() - emb_start)
+                    if provider is None:
+                        provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+                    vec = provider.embed_image(image)
+                    record_embedding_latency("image", provider.model_id, time.perf_counter() - emb_start)
+                    merged_metadata = await enrich_item_metadata_best_effort(
+                        coll=coll,
+                        item_id=item_id,
+                        image=image,
+                        caller_metadata=metadata,
+                        request_id=request_id,
+                        warnings=warnings,
+                    )
                     seen_item_ids.add(item_id)
                     vectors.append(vec)
                     item_ids.append(item_id)
                     group_ids.append(group_id)
-                    metadatas.append(metadata)
+                    metadatas.append(merged_metadata)
                 except Exception as e:
                     failed_items.append({"item_id": item_id, "error": f"Failed to compute embedding: {e}"})
                     emit_event(
@@ -669,6 +818,7 @@ async def ingest_items(
                     ingested_count=len(item_ids),
                     total_items=coll.total_items,
                     failed_count=len(failed_items),
+                    warning_count=len(warnings),
                     duration_ms=(time.perf_counter() - start) * 1000,
                 )
             except Exception as e:
@@ -686,10 +836,12 @@ async def ingest_items(
                     {
                         "status": "error",
                         "collection_id": collection_id,
+                        **_collection_binding_fields(coll),
                         "error": f"Failed to persist items: {e}",
                         "ingested_count": 0,
                         "total_items": coll.total_items,
                         "failed_items": failed_items,
+                        "warnings": warnings,
                     },
                     indent=2,
                 )
@@ -709,9 +861,11 @@ async def ingest_items(
             {
                 "status": "success",
                 "collection_id": collection_id,
+                **_collection_binding_fields(coll),
                 "ingested_count": len(item_ids),
                 "total_items": coll.total_items,
                 "failed_items": failed_items,
+                "warnings": warnings,
             },
             indent=2,
         )

@@ -1,10 +1,23 @@
+import inspect
 import os
 import time
 import faiss
 import torch
 from transformers import CLIPProcessor, CLIPModel
 
+from core.model_registry import EmbeddingProvider, model_registry
 from core.observability import emit_event, observe_histogram, set_gauge
+
+
+def _supports_kwarg(fn, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == name or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 
 def _feature_tensor(features):
@@ -31,6 +44,7 @@ class InferenceEngine:
         self.device = "cpu"
         self.dimension = 512     # CLIP ViT-B/32 outputs 512-dimensional vectors
         self.ready = False
+        self.trust_remote_code = False
         set_gauge(
             "vision_transfer_model_readiness",
             0.0,
@@ -43,13 +57,35 @@ class InferenceEngine:
                 f"Embedding model '{self.model_name}' is not initialized."
             )
 
+    def unload(self) -> None:
+        """Releases loaded weights from memory and resets readiness state."""
+        self.processor = None
+        self.model = None
+        self.device = "cpu"
+        self.ready = False
+        set_gauge(
+            "vision_transfer_model_readiness",
+            0.0,
+            labels={"model_version": self.model_name},
+        )
+
     def initialize(self):
         """Called once on startup."""
         start = time.perf_counter()
         print(f"Loading CLIP model: {self.model_name}...")
         try:
-            processor = CLIPProcessor.from_pretrained(self.model_name)
-            model = CLIPModel.from_pretrained(self.model_name)
+            proc_kwargs = (
+                {"trust_remote_code": self.trust_remote_code}
+                if _supports_kwarg(CLIPProcessor.from_pretrained, "trust_remote_code")
+                else {}
+            )
+            model_kwargs = (
+                {"trust_remote_code": self.trust_remote_code}
+                if _supports_kwarg(CLIPModel.from_pretrained, "trust_remote_code")
+                else {}
+            )
+            processor = CLIPProcessor.from_pretrained(self.model_name, **proc_kwargs)
+            model = CLIPModel.from_pretrained(self.model_name, **model_kwargs)
 
             # Hardware detection: MPS (Apple Silicon) → CUDA (NVIDIA) → CPU fallback
             target_device = "cpu"
@@ -152,5 +188,47 @@ class InferenceEngine:
         return embedding.flatten()
 
 
+class ClipEmbeddingProvider(EmbeddingProvider):
+    """Default CLIP EmbeddingProvider backed by InferenceEngine for backward compatibility."""
+
+    def __init__(self, inference_engine: InferenceEngine):
+        self._engine = inference_engine
+        self.model_id = inference_engine.model_name
+        self.dimension = inference_engine.dimension
+        self.supports_text = True
+
+    @property
+    def trust_remote_code(self) -> bool:
+        return bool(self._engine.trust_remote_code)
+
+    @trust_remote_code.setter
+    def trust_remote_code(self, value: bool) -> None:
+        self._engine.trust_remote_code = bool(value)
+
+    @property
+    def is_loaded(self) -> bool:
+        return bool(
+            self._engine.ready
+            or (self._engine.model is not None and self._engine.processor is not None)
+        )
+
+    def load(self) -> None:
+        if not self.is_loaded:
+            self._engine.initialize()
+
+    def unload(self) -> None:
+        self._engine.unload()
+
+    def embed_image(self, image):
+        return self._engine.get_embedding(image)
+
+    def embed_text(self, text: str):
+        return self._engine.get_text_embedding(text)
+
+
 # Global Singleton
 engine = InferenceEngine()
+model_registry.register_embedding_provider(
+    ClipEmbeddingProvider(engine),
+    trust_remote_code=engine.trust_remote_code,
+)

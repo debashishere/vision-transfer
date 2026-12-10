@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 
 from core.collection_manager import CollectionManager, matches_filter
 from core.engine import InferenceEngine, ModelNotReadyError, engine
-from core.observability import _redact_value
+from core.observability import emit_event, reset_observability
 from main import app
 from mcp_server import server
 from service.benchmark import main as benchmark_main
@@ -196,12 +196,20 @@ async def test_mcp_ingest_handles_duplicate_existing_item_gracefully(
     assert "persist" in payload["error"].lower()
 
 
-def test_observability_redacts_embedded_secrets_in_strings():
+def test_observability_redacts_embedded_secrets_in_strings(caplog: pytest.LogCaptureFixture):
+    import logging
+
+    reset_observability()
+    caplog.set_level(logging.ERROR, logger="vision_transfer.observability")
     msg = "Failed request with Bearer supersecret.jwt.token and data:image/png;base64,AAAA1234=="
-    cleaned = _redact_value(msg)
-    assert "supersecret.jwt.token" not in cleaned
-    assert "AAAA1234==" not in cleaned
-    assert "[REDACTED]" in cleaned
+    event = emit_event("search_failed", error_type="fetch_error", error=msg)
+    assert "supersecret.jwt.token" not in event["error"]
+    assert "AAAA1234==" not in event["error"]
+    assert "[REDACTED]" in event["error"]
+    parsed_logs = [json.loads(rec.getMessage()) for rec in caplog.records if rec.name == "vision_transfer.observability"]
+    assert len(parsed_logs) == 1
+    assert "supersecret.jwt.token" not in parsed_logs[0]["error"]
+    assert "AAAA1234==" not in parsed_logs[0]["error"]
 
 
 def test_quality_gate_enforces_protected_thresholds_and_preserves_adapter_version(tmp_path: Path):

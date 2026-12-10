@@ -112,3 +112,104 @@ def test_delete_nonexistent_collection_returns_false(tmp_path: Path):
     assert deleted is False
 
 
+def test_collection_store_persists_and_rehydrates_embedding_model_and_dimension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import json
+    from collections import OrderedDict
+    import numpy as np
+    from core.model_registry import EmbeddingProvider, model_registry, register_embedding_provider
+
+    class _Provider384(EmbeddingProvider):
+        model_id = "vendor/embed-384"
+        dimension = 384
+        supports_text = False
+        trust_remote_code = False
+
+        @property
+        def is_loaded(self) -> bool:
+            return False
+
+        def load(self) -> None:
+            pass
+
+        def unload(self) -> None:
+            pass
+
+        def embed_image(self, image) -> np.ndarray:
+            return np.zeros(384, dtype=np.float32)
+
+    monkeypatch.setattr(model_registry, "_providers", dict(model_registry._providers))
+    monkeypatch.setattr(model_registry, "_loaded_lru", OrderedDict(model_registry._loaded_lru))
+    register_embedding_provider(_Provider384())
+
+    manager = CollectionManager(storage_dir=tmp_path)
+    coll = manager.create_collection(
+        collection_id="persisted_384",
+        embedding_model_id="vendor/embed-384",
+    )
+    assert coll.embedding_model_id == "vendor/embed-384"
+    assert coll.dimension == 384
+
+    cfg = json.loads((tmp_path / "collections" / "persisted_384" / "config.json").read_text())
+    assert cfg["embedding_model_id"] == "vendor/embed-384"
+    assert cfg["dimension"] == 384
+    coll.close()
+
+    fresh_manager = CollectionManager(storage_dir=tmp_path)
+    assert fresh_manager.rehydrate_all() == 1
+    rehydrated = fresh_manager.get_collection("persisted_384")
+    assert rehydrated is not None
+    assert rehydrated.embedding_model_id == "vendor/embed-384"
+    assert rehydrated.dimension == 384
+    summaries = {s["collection_id"]: s for s in fresh_manager.list_collections()}
+    assert summaries["persisted_384"]["embedding_model_id"] == "vendor/embed-384"
+    assert summaries["persisted_384"]["dimension"] == 384
+
+
+def test_legacy_collections_without_model_config_default_to_clip_512(tmp_path: Path):
+    import json
+    import faiss
+    import numpy as np
+    import sqlite3
+
+    # 1. Legacy collection with config.json lacking embedding_model_id and dimension
+    legacy_with_cfg = tmp_path / "collections" / "legacy_cfg"
+    legacy_with_cfg.mkdir(parents=True)
+    (legacy_with_cfg / "config.json").write_text(
+        json.dumps({"collection_id": "legacy_cfg", "description": "Old catalog", "metadata": {}})
+    )
+    idx1 = faiss.IndexFlatIP(512)
+    vec = np.zeros((1, 512), dtype=np.float32)
+    vec[0, 0] = 1.0
+    idx1.add(vec)
+    faiss.write_index(idx1, str(legacy_with_cfg / "index.faiss"))
+
+    # 2. Legacy collection with null model config fields
+    legacy_null_cfg = tmp_path / "collections" / "legacy_null"
+    legacy_null_cfg.mkdir(parents=True)
+    (legacy_null_cfg / "config.json").write_text(
+        json.dumps({"collection_id": "legacy_null", "embedding_model_id": None, "dimension": None})
+    )
+    faiss.write_index(faiss.IndexFlatIP(512), str(legacy_null_cfg / "index.faiss"))
+
+    # 3. Legacy collection with no config.json at all
+    legacy_no_cfg = tmp_path / "collections" / "legacy_no_cfg"
+    legacy_no_cfg.mkdir(parents=True)
+    faiss.write_index(faiss.IndexFlatIP(512), str(legacy_no_cfg / "index.faiss"))
+
+    manager = CollectionManager(storage_dir=tmp_path)
+    assert manager.rehydrate_all() == 3
+
+    summaries = {s["collection_id"]: s for s in manager.list_collections()}
+    for cid in ("legacy_cfg", "legacy_null", "legacy_no_cfg"):
+        coll = manager.get_collection(cid)
+        assert coll is not None
+        assert coll.embedding_model_id == "openai/clip-vit-base-patch32"
+        assert coll.dimension == 512
+        assert summaries[cid]["embedding_model_id"] == "openai/clip-vit-base-patch32"
+        assert summaries[cid]["dimension"] == 512
+
+    assert manager.get_collection("legacy_cfg").total_items == 1
+
+

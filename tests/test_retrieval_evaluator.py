@@ -287,7 +287,65 @@ def test_evaluate_benchmark_runs_a_validated_split(tmp_path: Path, fixture_catal
     assert "access" not in result
 
 
-def test_adapter_comparison_reports_baseline_and_rejects_metric_regression(fixture_catalog):
+def test_adapter_comparison_freezes_and_preserves_injected_embedder_base_model(tmp_path: Path):
+    import torch
+    from core.collection_manager import CollectionManager
+
+    class _TrainableBaseModelEmbedder:
+        model_name = "trainable-base-test-v1"
+        dimension = 512
+
+        def __init__(self):
+            self.model = torch.nn.Linear(8, 8)
+            assert all(p.requires_grad for p in self.model.parameters())
+
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "sapphire" in text.lower():
+                vec[0] = 0.98
+                vec[1] = 0.2
+                vec /= np.linalg.norm(vec)
+                return vec
+            vec[1] = 1.0
+            return vec
+
+    embedder = _TrainableBaseModelEmbedder()
+    before_weights = [p.detach().clone() for p in embedder.model.parameters()]
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="freeze_check_catalog")
+    v_blue = np.zeros(512, dtype=np.float32)
+    v_blue[0], v_blue[1] = 0.6, 0.8
+    v_red = np.zeros(512, dtype=np.float32)
+    v_red[0] = 1.0
+    collection.add_items(vectors=np.stack([v_blue, v_red]), item_ids=["blue_001", "red_001"])
+
+    result = compare_adapter_to_baseline(
+        manifest={
+            "dataset_version": "smoke-v1",
+            "collection_id": "freeze_check_catalog",
+            "queries": [
+                {
+                    "query_id": "q_sapphire",
+                    "modality": "text",
+                    "query": "sapphire footwear",
+                    "relevant_items": ["blue_001"],
+                }
+            ],
+        },
+        training_pairs=[{"pair_id": "pair-1", "item_id": "blue_001", "text": "pure_blue"}],
+        epochs=15,
+        learning_rate=0.1,
+        manager=manager,
+        embedder=embedder,
+    )
+
+    assert result["base_model_frozen"] is True
+    assert all(not p.requires_grad for p in embedder.model.parameters())
+    assert all(torch.equal(b, c) for b, c in zip(before_weights, embedder.model.parameters()))
+
+
+def test_adapter_comparison_rejects_metric_regression_without_persisting(isolated_catalog):
+    _, manager, embedder = isolated_catalog
     manifest = {
         "dataset_version": "smoke-v1",
         "collection_id": "fixture_catalog",
@@ -317,39 +375,44 @@ def test_adapter_comparison_reports_baseline_and_rejects_metric_regression(fixtu
         epochs=15,
         learning_rate=0.05,
         protected_metrics={"recall_at_1": 0.0},
+        manager=manager,
+        embedder=embedder,
     )
 
     assert result["baseline"]["metrics"]["recall_at_1"] == 1.0
-    assert result["adapted"]["query_count"] == 2
     assert result["selection"]["status"] == "rejected"
+    assert result["selection"]["rollback_applied"] is True
     assert result["selection"]["violations"][0]["metric"] == "recall_at_1"
-    assert result["adapter"]["training_pair_ids"] == ["pair-blue-to-red-v1"]
-    assert result["base_model_frozen"] is True
-    assert fixture_catalog.has_adapter is False
+    assert result["adapter"]["persisted"] is False
+    post_eval = evaluate_manifest(manifest=manifest, use_adapter=True, manager=manager, embedder=embedder)
+    assert post_eval["metrics"]["recall_at_1"] == 1.0
 
 
-def test_adapter_comparison_approves_improvement_and_verifies_frozen_base_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    import torch
+def test_adapter_comparison_approves_improvement_and_persists_adapter_behavior(tmp_path: Path):
+    from core.collection_manager import CollectionManager
 
-    monkeypatch.setattr(engine, "initialize", lambda *args, **kwargs: None)
-    monkeypatch.setattr(engine, "device", "cpu")
-    monkeypatch.setattr(collection_manager, "storage_dir", tmp_path)
-    monkeypatch.setattr(collection_manager, "collections_dir", tmp_path / "collections")
-    monkeypatch.setattr(collection_manager, "_collections", {})
-    (tmp_path / "collections").mkdir(parents=True, exist_ok=True)
+    class _SapphireEmbedder:
+        model_name = "sapphire-test-v1"
+        dimension = 512
+        model = object()
 
-    base_model = torch.nn.Linear(8, 8)
-    for param in base_model.parameters():
-        param.requires_grad = False
-    before_weights = [param.detach().clone() for param in base_model.parameters()]
-    monkeypatch.setattr(engine, "model", base_model)
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "sapphire" in text.lower():
+                vec[0] = 0.98
+                vec[1] = 0.2
+                vec /= np.linalg.norm(vec)
+                return vec
+            if "pure_blue" in text.lower():
+                vec[1] = 1.0
+                return vec
+            return vec
 
-    collection = collection_manager.create_collection(collection_id="adapter_approve_catalog")
+    embedder = _SapphireEmbedder()
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="adapter_approve_catalog")
     v_blue = np.zeros(512, dtype=np.float32)
-    v_blue[0] = 0.6
-    v_blue[1] = 0.8
+    v_blue[0], v_blue[1] = 0.6, 0.8
     v_red = np.zeros(512, dtype=np.float32)
     v_red[0] = 1.0
     collection.add_items(
@@ -358,21 +421,6 @@ def test_adapter_comparison_approves_improvement_and_verifies_frozen_base_model(
         group_ids=["blue_product", "red_product"],
         metadatas=[{"category": "footwear"}, {"category": "footwear"}],
     )
-
-    def fake_text_embedding(text: str):
-        lowered = text.lower()
-        vec = np.zeros(512, dtype=np.float32)
-        if "sapphire" in lowered:
-            vec[0] = 0.98
-            vec[1] = 0.2
-            vec /= np.linalg.norm(vec)
-            return vec
-        if "pure_blue" in lowered:
-            vec[1] = 1.0
-            return vec
-        return vec
-
-    monkeypatch.setattr(engine, "get_text_embedding", fake_text_embedding)
 
     manifest = {
         "dataset_version": "smoke-v1",
@@ -387,57 +435,129 @@ def test_adapter_comparison_approves_improvement_and_verifies_frozen_base_model(
             }
         ],
     }
-    versioned_pairs = {
-        "schema_version": "training-pairs-v1",
-        "dataset_version": "pairs-2026-01",
-        "training_pairs": [
-            {"pair_id": "pair-sapphire-v1", "item_id": "blue_fixture_001", "text": "pure_blue"}
-        ],
-    }
 
     result = compare_adapter_to_baseline(
         manifest=manifest,
-        training_pairs=versioned_pairs,
+        training_pairs=[
+            {"pair_id": "pair-sapphire-v1", "item_id": "blue_fixture_001", "text": "pure_blue"}
+        ],
         epochs=25,
         learning_rate=0.1,
         protected_metrics={"recall_at_1": 0.0, "mrr": 0.0, "filter_correctness": 0.0},
+        manager=manager,
+        embedder=embedder,
     )
 
     assert result["baseline"]["metrics"]["recall_at_1"] == 0.0
     assert result["adapted"]["metrics"]["recall_at_1"] == 1.0
     assert result["metrics_comparison"]["recall_at_1"] == {"before": 0.0, "after": 1.0, "delta": 1.0}
-    assert result["deltas"]["recall_at_1"] == 1.0
-    assert result["base_model_frozen"] is True
-    for before, current in zip(before_weights, base_model.parameters()):
-        assert torch.equal(before, current)
-    assert result["adapter"]["path"] == str(collection.adapter_path)
+    assert result["selection"]["status"] == "approved"
+    assert result["selection"]["approved"] is True
+    assert result["selection"]["rollback_applied"] is False
+
+    rehydrated = CollectionManager(storage_dir=tmp_path, dimension=512)
+    rehydrated.rehydrate_all()
+    persisted_eval = evaluate_manifest(
+        manifest=manifest, use_adapter=True, manager=rehydrated, embedder=embedder
+    )
+    assert persisted_eval["metrics"]["recall_at_1"] == 1.0
+
+
+def test_adapter_comparison_records_training_metadata_and_pair_ids(tmp_path: Path):
+    from core.collection_manager import CollectionManager
+
+    class _SapphireEmbedder:
+        model_name = "sapphire-test-v1"
+        dimension = 512
+        model = object()
+
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "sapphire" in text.lower():
+                vec[0] = 0.98
+                vec[1] = 0.2
+                vec /= np.linalg.norm(vec)
+                return vec
+            vec[1] = 1.0
+            return vec
+
+    embedder = _SapphireEmbedder()
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="metadata_catalog")
+    v_blue = np.zeros(512, dtype=np.float32)
+    v_blue[0], v_blue[1] = 0.6, 0.8
+    v_red = np.zeros(512, dtype=np.float32)
+    v_red[0] = 1.0
+    collection.add_items(vectors=np.stack([v_blue, v_red]), item_ids=["blue_fixture_001", "red_fixture_001"])
+
+    result = compare_adapter_to_baseline(
+        manifest={
+            "dataset_version": "smoke-v1",
+            "collection_id": "metadata_catalog",
+            "queries": [
+                {
+                    "query_id": "q_sapphire",
+                    "modality": "text",
+                    "query": "sapphire footwear",
+                    "relevant_items": ["blue_fixture_001"],
+                }
+            ],
+        },
+        training_pairs={
+            "schema_version": "training-pairs-v1",
+            "dataset_version": "pairs-2026-01",
+            "training_pairs": [
+                {"pair_id": "pair-sapphire-v1", "item_id": "blue_fixture_001", "text": "pure_blue"}
+            ],
+        },
+        epochs=25,
+        learning_rate=0.1,
+        manager=manager,
+        embedder=embedder,
+    )
+
     assert result["adapter"]["source"] == "trained"
     assert result["adapter"]["epochs"] == 25
     assert result["adapter"]["learning_rate"] == 0.1
     assert result["adapter"]["training_pairs_version"] == "pairs-2026-01"
     assert result["adapter"]["training_pair_ids"] == ["pair-sapphire-v1"]
     assert result["adapter"]["persisted"] is True
-    assert result["selection"]["status"] == "approved"
-    assert result["selection"]["approved"] is True
-    assert result["selection"]["rollback_applied"] is False
-    assert collection.has_adapter is True
-    assert collection.adapter_path.exists()
+    assert result["adapter"]["persisted_path"] == result["adapter"]["path"]
 
 
 def test_adapter_comparison_rejects_cross_metric_regression_and_rolls_back_existing_adapter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ):
-    import torch
+    from PIL import Image
+    from core.collection_manager import CollectionManager
     from service.domain_adapter import DomainAdapter
 
-    monkeypatch.setattr(engine, "initialize", lambda *args, **kwargs: None)
-    monkeypatch.setattr(engine, "device", "cpu")
-    monkeypatch.setattr(collection_manager, "storage_dir", tmp_path)
-    monkeypatch.setattr(collection_manager, "collections_dir", tmp_path / "collections")
-    monkeypatch.setattr(collection_manager, "_collections", {})
-    (tmp_path / "collections").mkdir(parents=True, exist_ok=True)
+    class _CrossModalEmbedder:
+        model_name = "cross-modal-test-v1"
+        dimension = 512
+        model = object()
 
-    collection = collection_manager.create_collection(collection_id="cross_metric_catalog")
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            lowered = text.lower()
+            vec = np.zeros(512, dtype=np.float32)
+            if "pure_blue" in lowered:
+                vec[0] = 1.0
+                return vec
+            if "blue" in lowered:
+                vec[1] = 0.98
+                vec[0] = 0.2
+                vec /= np.linalg.norm(vec)
+                return vec
+            return vec
+
+        def get_embedding(self, image) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            vec[1] = 1.0
+            return vec
+
+    embedder = _CrossModalEmbedder()
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="cross_metric_catalog")
     v_blue = np.zeros(512, dtype=np.float32)
     v_blue[0] = 1.0
     v_red = np.zeros(512, dtype=np.float32)
@@ -448,37 +568,9 @@ def test_adapter_comparison_rejects_cross_metric_regression_and_rolls_back_exist
         group_ids=["blue_product", "red_product"],
         metadatas=[{"category": "footwear"}, {"category": "footwear"}],
     )
-
-    existing_adapter = DomainAdapter(dimension=512)
-    existing_weights = existing_adapter.fc.weight.detach().clone()
-    collection.save_adapter(existing_adapter)
-
-    def fake_text_embedding(text: str):
-        lowered = text.lower()
-        vec = np.zeros(512, dtype=np.float32)
-        if "pure_blue" in lowered:
-            vec[0] = 1.0
-            return vec
-        if "blue" in lowered:
-            # Baseline text query starts misaligned toward red (dim 1)
-            vec[1] = 0.98
-            vec[0] = 0.2
-            vec /= np.linalg.norm(vec)
-            return vec
-        return vec
-
-    def fake_image_embedding(image):
-        # Image query for red starts aligned with dim 1
-        vec = np.zeros(512, dtype=np.float32)
-        vec[1] = 1.0
-        return vec
-
-    monkeypatch.setattr(engine, "get_text_embedding", fake_text_embedding)
-    monkeypatch.setattr(engine, "get_embedding", fake_image_embedding)
+    collection.save_adapter(DomainAdapter(dimension=512))
 
     img_path = tmp_path / "red_query.png"
-    from PIL import Image
-
     Image.new("RGB", (8, 8), color=(255, 0, 0)).save(img_path)
 
     manifest = {
@@ -502,6 +594,12 @@ def test_adapter_comparison_rejects_cross_metric_regression_and_rolls_back_exist
         ],
     }
 
+    before_eval = evaluate_manifest(
+        manifest=manifest, use_adapter=True, manager=manager, embedder=embedder
+    )
+    assert before_eval["metrics"]["metrics_by_modality"]["text"]["recall_at_1"] == 0.0
+    assert before_eval["metrics"]["metrics_by_modality"]["image"]["recall_at_1"] == 1.0
+
     # Training pulls dim 1 toward dim 0: improves text_recall_at_1 (0 -> 1)
     # while breaking image_recall_at_1 (1 -> 0).
     result = compare_adapter_to_baseline(
@@ -512,6 +610,8 @@ def test_adapter_comparison_rejects_cross_metric_regression_and_rolls_back_exist
         epochs=20,
         learning_rate=0.1,
         protected_metrics={"text_recall_at_1": 0.0, "image_recall_at_1": 0.0},
+        manager=manager,
+        embedder=embedder,
     )
 
     assert result["metrics_comparison"]["text_recall_at_1"]["delta"] > 0.0
@@ -519,12 +619,22 @@ def test_adapter_comparison_rejects_cross_metric_regression_and_rolls_back_exist
     assert result["selection"]["status"] == "rejected"
     assert result["selection"]["rollback_applied"] is True
     assert any(v["metric"] == "image_recall_at_1" for v in result["selection"]["violations"])
-    assert torch.equal(collection.adapter.fc.weight, existing_weights)
-    reloaded = DomainAdapter.load(collection.adapter_path, dimension=512)
-    assert torch.equal(reloaded.fc.weight, existing_weights)
+
+    after_eval = evaluate_manifest(
+        manifest=manifest, use_adapter=True, manager=manager, embedder=embedder
+    )
+    assert after_eval["metrics"] == before_eval["metrics"]
+
+    rehydrated = CollectionManager(storage_dir=tmp_path, dimension=512)
+    rehydrated.rehydrate_all()
+    persisted_eval = evaluate_manifest(
+        manifest=manifest, use_adapter=True, manager=rehydrated, embedder=embedder
+    )
+    assert persisted_eval["metrics"] == before_eval["metrics"]
 
 
-def test_adapter_comparison_marks_inconclusive_without_persisting(fixture_catalog):
+def test_adapter_comparison_marks_inconclusive_without_persisting(isolated_catalog):
+    _, manager, embedder = isolated_catalog
     manifest = {
         "dataset_version": "smoke-v1",
         "collection_id": "fixture_catalog",
@@ -544,6 +654,8 @@ def test_adapter_comparison_marks_inconclusive_without_persisting(fixture_catalo
         training_pairs=[{"pair_id": "pair-noop", "item_id": "blue_fixture_001", "text": "blue"}],
         epochs=5,
         learning_rate=0.01,
+        manager=manager,
+        embedder=embedder,
     )
 
     assert result["baseline"]["metrics"]["recall_at_1"] == 1.0
@@ -551,66 +663,302 @@ def test_adapter_comparison_marks_inconclusive_without_persisting(fixture_catalo
     assert result["selection"]["status"] == "inconclusive"
     assert result["selection"]["approved"] is False
     assert result["selection"]["rollback_applied"] is True
-    assert fixture_catalog.has_adapter is False
-    assert not fixture_catalog.adapter_path.exists()
+    assert result["adapter"]["persisted"] is False
 
 
-def test_adapter_comparison_rejects_when_base_model_is_mutated(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_adapter_comparison_rejects_when_base_model_is_mutated(tmp_path: Path):
     import torch
+    from core.collection_manager import CollectionManager
 
-    monkeypatch.setattr(engine, "initialize", lambda *args, **kwargs: None)
-    monkeypatch.setattr(engine, "device", "cpu")
-    monkeypatch.setattr(collection_manager, "storage_dir", tmp_path)
-    monkeypatch.setattr(collection_manager, "collections_dir", tmp_path / "collections")
-    monkeypatch.setattr(collection_manager, "_collections", {})
-    (tmp_path / "collections").mkdir(parents=True, exist_ok=True)
+    class _MutatingEmbedder:
+        model_name = "mutating-boundary-v1"
+        dimension = 512
 
-    base_model = torch.nn.Linear(4, 4)
-    for param in base_model.parameters():
-        param.requires_grad = False
-    monkeypatch.setattr(engine, "model", base_model)
+        def __init__(self):
+            self.model = torch.nn.Linear(4, 4)
+            self._mutate_on_encode = False
 
-    collection = collection_manager.create_collection(collection_id="mutated_base_catalog")
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            if self._mutate_on_encode:
+                with torch.no_grad():
+                    self.model.weight.add_(1.0)
+            vec = np.zeros(512, dtype=np.float32)
+            vec[0] = 1.0
+            return vec
+
+    embedder = _MutatingEmbedder()
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="mutated_base_catalog")
     v_blue = np.zeros(512, dtype=np.float32)
     v_blue[0] = 1.0
     collection.add_items(vectors=np.stack([v_blue]), item_ids=["blue_fixture_001"])
-    monkeypatch.setattr(engine, "get_text_embedding", lambda text: v_blue)
 
-    from service import domain_adapter
-
-    original_train = domain_adapter.train_collection_adapter
-
-    def mutating_train(*args, **kwargs):
-        with torch.no_grad():
-            base_model.weight.add_(1.0)
-        return original_train(*args, **kwargs)
-
-    monkeypatch.setattr(domain_adapter, "train_collection_adapter", mutating_train)
-
-    manifest = {
-        "dataset_version": "smoke-v1",
-        "collection_id": "mutated_base_catalog",
-        "queries": [
-            {
-                "query_id": "q_blue_001",
-                "modality": "text",
-                "query": "blue",
-                "relevant_items": ["blue_fixture_001"],
-            }
-        ],
-    }
-
+    embedder._mutate_on_encode = True
     result = compare_adapter_to_baseline(
-        manifest=manifest,
+        manifest={
+            "dataset_version": "smoke-v1",
+            "collection_id": "mutated_base_catalog",
+            "queries": [
+                {
+                    "query_id": "q_blue_001",
+                    "modality": "text",
+                    "query": "blue",
+                    "relevant_items": ["blue_fixture_001"],
+                }
+            ],
+        },
         training_pairs=[{"pair_id": "pair-1", "item_id": "blue_fixture_001", "text": "blue"}],
+        manager=manager,
+        embedder=embedder,
     )
 
     assert result["base_model_frozen"] is False
     assert result["selection"]["status"] == "rejected"
+    assert result["selection"]["rollback_applied"] is True
     assert any(v["metric"] == "base_model_frozen" for v in result["selection"]["violations"])
-    assert collection.has_adapter is False
+    assert result["adapter"]["persisted"] is False
+
+
+def test_adapter_comparison_respects_nonzero_regression_tolerance(tmp_path: Path):
+    from PIL import Image
+    from core.collection_manager import CollectionManager
+
+    class _TradeoffEmbedder:
+        model_name = "tradeoff-test-v1"
+        dimension = 512
+        model = object()
+
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "pure_blue" in text.lower():
+                vec[0] = 1.0
+                return vec
+            vec[1] = 0.98
+            vec[0] = 0.2
+            vec /= np.linalg.norm(vec)
+            return vec
+
+        def get_embedding(self, image) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            vec[1] = 1.0
+            return vec
+
+    embedder = _TradeoffEmbedder()
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="tolerance_catalog")
+    v_blue = np.zeros(512, dtype=np.float32)
+    v_blue[0] = 1.0
+    v_red = np.zeros(512, dtype=np.float32)
+    v_red[1] = 1.0
+    collection.add_items(
+        vectors=np.stack([v_blue, v_red]),
+        item_ids=["blue_fixture_001", "red_fixture_001"],
+    )
+
+    img_path = tmp_path / "red_query.png"
+    Image.new("RGB", (8, 8), color=(255, 0, 0)).save(img_path)
+
+    # 3 queries: 1 text query that improves (0->1) and 2 image queries where one drops?
+    # Better: 2 image queries (red passes, blue fails? No, 1 text fails -> passes (+1),
+    # 1 image passes -> fails (-1) => overall recall_at_1 delta = 0.0, text +1.0, image -1.0).
+    # With a 2nd image query that stays passing, image_recall_at_1 drops by 0.5 (1.0 -> 0.5),
+    # while text_recall_at_1 improves by 1.0 (0.0 -> 1.0).
+    v_green = np.zeros(512, dtype=np.float32)
+    v_green[2] = 1.0
+    collection.add_items(vectors=np.stack([v_green]), item_ids=["green_fixture_001"])
+
+    img_green_path = tmp_path / "green_query.png"
+    Image.new("RGB", (8, 8), color=(0, 255, 0)).save(img_green_path)
+
+    class _GreenAwareTradeoffEmbedder(_TradeoffEmbedder):
+        def get_embedding(self, image) -> np.ndarray:
+            _, g, _ = image.getpixel((0, 0))[:3]
+            vec = np.zeros(512, dtype=np.float32)
+            vec[2 if g > 0 else 1] = 1.0
+            return vec
+
+    manifest = {
+        "dataset_version": "smoke-v1",
+        "collection_id": "tolerance_catalog",
+        "queries": [
+            {
+                "query_id": "q_text_blue",
+                "modality": "text",
+                "query": "blue footwear",
+                "relevant_items": ["blue_fixture_001"],
+            },
+            {
+                "query_id": "q_image_red",
+                "modality": "image",
+                "image_path": str(img_path),
+                "relevant_items": ["red_fixture_001"],
+            },
+            {
+                "query_id": "q_image_green",
+                "modality": "image",
+                "image_path": str(img_green_path),
+                "relevant_items": ["green_fixture_001"],
+            },
+        ],
+    }
+
+    strict = compare_adapter_to_baseline(
+        manifest=manifest,
+        training_pairs=[{"pair_id": "p1", "item_id": "red_fixture_001", "text": "pure_blue"}],
+        epochs=20,
+        learning_rate=0.1,
+        protected_metrics={"image_recall_at_1": 0.4},
+        manager=manager,
+        embedder=_GreenAwareTradeoffEmbedder(),
+    )
+    assert strict["metrics_comparison"]["image_recall_at_1"]["delta"] == pytest.approx(-0.5)
+    assert strict["selection"]["status"] == "rejected"
+
+    tolerant = compare_adapter_to_baseline(
+        manifest=manifest,
+        training_pairs=[{"pair_id": "p1", "item_id": "red_fixture_001", "text": "pure_blue"}],
+        epochs=20,
+        learning_rate=0.1,
+        protected_metrics={"image_recall_at_1": 0.5},
+        manager=manager,
+        embedder=_GreenAwareTradeoffEmbedder(),
+    )
+    assert tolerant["selection"]["status"] == "approved"
+
+
+def test_adapter_comparison_can_finetune_loaded_adapter_path(tmp_path: Path):
+    from core.collection_manager import CollectionManager
+    from service.domain_adapter import DomainAdapter
+
+    class _SapphireEmbedder:
+        model_name = "sapphire-test-v1"
+        dimension = 512
+        model = object()
+
+        def get_text_embedding(self, text: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "sapphire" in text.lower():
+                vec[0], vec[1] = 0.98, 0.2
+                vec /= np.linalg.norm(vec)
+                return vec
+            vec[1] = 1.0
+            return vec
+
+    adapter_file = tmp_path / "seed_adapter.pt"
+    DomainAdapter(dimension=512).save(adapter_file)
+
+    manager = CollectionManager(storage_dir=tmp_path / "store", dimension=512)
+    collection = manager.create_collection(collection_id="finetune_loaded_catalog")
+    v_blue = np.zeros(512, dtype=np.float32)
+    v_blue[0], v_blue[1] = 0.6, 0.8
+    v_red = np.zeros(512, dtype=np.float32)
+    v_red[0] = 1.0
+    collection.add_items(vectors=np.stack([v_blue, v_red]), item_ids=["blue_001", "red_001"])
+
+    result = compare_adapter_to_baseline(
+        manifest={
+            "dataset_version": "smoke-v1",
+            "collection_id": "finetune_loaded_catalog",
+            "queries": [
+                {
+                    "query_id": "q_sapphire",
+                    "modality": "text",
+                    "query": "sapphire",
+                    "relevant_items": ["blue_001"],
+                }
+            ],
+        },
+        training_pairs=[{"pair_id": "p-ft", "item_id": "blue_001", "text": "pure_blue"}],
+        adapter_path=adapter_file,
+        train_adapter=True,
+        epochs=25,
+        learning_rate=0.1,
+        manager=manager,
+        embedder=_SapphireEmbedder(),
+    )
+
+    assert result["adapter"]["source"] == "trained"
+    assert result["adapter"]["path"] == str(adapter_file)
+    assert result["adapter"]["epochs"] == 25
+    assert result["selection"]["status"] == "approved"
+
+
+def test_adapter_comparison_reads_training_config_and_version_from_pairs_payload(tmp_path: Path):
+    from core.collection_manager import CollectionManager
+
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="pairs_meta_catalog")
+    collection.add_items(vectors=np.stack([_color_vector("blue")]), item_ids=["blue_fixture_001"])
+
+    pairs_file = tmp_path / "pairs.json"
+    pairs_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "training-pairs-v1",
+                "dataset_version": "pairs-from-file-v1",
+                "collection_id": "pairs_meta_catalog",
+                "epochs": 4,
+                "learning_rate": 0.02,
+                "training_pairs": [
+                    {"pair_id": "p-file-001", "item_id": "blue_fixture_001", "text": "blue"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = compare_adapter_to_baseline(
+        manifest={
+            "dataset_version": "smoke-v1",
+            "queries": [
+                {
+                    "query_id": "q_blue",
+                    "modality": "text",
+                    "query": "blue",
+                    "relevant_items": ["blue_fixture_001"],
+                }
+            ],
+        },
+        training_pairs=pairs_file,
+        training_pairs_version="override-v2",
+        manager=manager,
+        embedder=_DeterministicColorEmbedder(),
+    )
+
+    assert result["collection_id"] == "pairs_meta_catalog"
+    assert result["adapter"]["epochs"] == 4
+    assert result["adapter"]["learning_rate"] == 0.02
+    assert result["adapter"]["training_pairs_version"] == "override-v2"
+
+
+def test_adapter_comparison_validates_empty_pairs_and_cli_rejects_bad_metric_flag(tmp_path: Path):
+    from core.collection_manager import CollectionManager
+    from service import evaluator
+
+    manager = CollectionManager(storage_dir=tmp_path, dimension=512)
+    collection = manager.create_collection(collection_id="validation_catalog")
+    collection.add_items(vectors=np.stack([_color_vector("blue")]), item_ids=["blue_fixture_001"])
+
+    with pytest.raises(ValueError, match="training_pairs must not be empty"):
+        compare_adapter_to_baseline(
+            manifest={"collection_id": "validation_catalog", "queries": []},
+            training_pairs=[],
+            manager=manager,
+            embedder=_DeterministicColorEmbedder(),
+        )
+
+    with pytest.raises(SystemExit) as exc_info:
+        evaluator.main(
+            [
+                "--manifest",
+                "ci/fixtures/smoke-manifest.json",
+                "--training-pairs",
+                "ci/fixtures/smoke-training-pairs.json",
+                "--protected-metric",
+                "invalid_format",
+            ]
+        )
+    assert exc_info.value.code == 2
 
 
 def test_adapter_comparison_loads_pretrained_adapter_and_cli_reports_status(

@@ -4,11 +4,11 @@
 
 **Blocked by:** 02: Per-Collection Embedding Binding, Persistence, and Dimension-Safe Search
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] Provides config-driven built-in `Embedding Provider` adapters for additional dual-encoder families (e.g., SigLIP / OpenCLIP) and image-only encoders (`supports_text=False`)
-- [ ] All registered providers respect `trust_remote_code=False` by default unless explicitly opted in
-- [ ] Text search queries (`query_text`) against a collection bound to an image-only provider return HTTP `400` via REST and a structured capability error via MCP
-- [ ] Text-pair active-learning fine-tuning against an image-only collection returns HTTP `400` explaining that text embeddings are unsupported
-- [ ] Visual image search, uncertainty sampling, and metadata filtering work end-to-end on collections backed by both dual-encoder and image-only providers
-- [ ] Tests verify capability enforcement, vector L2 normalization, and search behavior across dual-modal and image-only mock/adapter providers
+- [x] Provides config-driven built-in `Embedding Provider` adapters for additional dual-encoder families (e.g., SigLIP / OpenCLIP) and image-only encoders (`supports_text=False`)
+- [x] All registered providers respect `trust_remote_code=False` by default unless explicitly opted in
+- [x] Text search queries (`query_text`) against a collection bound to an image-only provider return HTTP `400` via REST and a structured capability error via MCP
+- [x] Text-pair active-learning fine-tuning against an image-only collection returns HTTP `400` explaining that text embeddings are unsupported
+- [x] Visual image search, uncertainty sampling, and metadata filtering work end-to-end on collections backed by both dual-encoder and image-only providers
+- [x] Tests verify capability enforcement, vector L2 normalization, and search behavior across dual-modal and image-only mock/adapter providers

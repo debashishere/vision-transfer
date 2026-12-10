@@ -388,27 +388,37 @@ def load_benchmark(
         result["collection_id"] = payload["collection_id"]
     if payload.get("description"):
         result["description"] = payload["description"]
+    if payload.get("embedding_model_id"):
+        result["embedding_model_id"] = payload["embedding_model_id"]
+    if payload.get("vision_enricher_id"):
+        result["vision_enricher_id"] = payload["vision_enricher_id"]
     return result
 
 
 def collect_sensitive_strings(benchmark_payload: Dict[str, Any]) -> List[str]:
-    """Extract private asset paths, query strings, and owner fields for log redaction."""
+    """Extract private asset paths, query strings, identifiers, and owner fields for log redaction."""
     secrets: List[str] = []
-    if benchmark_payload.get("owner"):
-        secrets.append(str(benchmark_payload["owner"]))
+    for key in ("owner", "collection_id"):
+        if benchmark_payload.get(key):
+            secrets.append(str(benchmark_payload[key]))
     for item in benchmark_payload.get("items", []):
-        if isinstance(item, dict) and item.get("image_path"):
-            raw = str(item["image_path"])
-            secrets.append(raw)
-            secrets.append(Path(raw).name)
+        if isinstance(item, dict):
+            for key in ("item_id", "group_id"):
+                if item.get(key):
+                    secrets.append(str(item[key]))
+            if item.get("image_path"):
+                raw = str(item["image_path"])
+                secrets.append(raw)
+                secrets.append(Path(raw).name)
     for query in benchmark_payload.get("queries", []):
         if isinstance(query, dict):
+            for key in ("query_id", "query"):
+                if query.get(key):
+                    secrets.append(str(query[key]))
             if query.get("image_path"):
                 raw = str(query["image_path"])
                 secrets.append(raw)
                 secrets.append(Path(raw).name)
-            if query.get("query"):
-                secrets.append(str(query["query"]))
     return sorted({s for s in secrets if len(s) >= 3}, key=len, reverse=True)
 
 
@@ -455,10 +465,13 @@ def sanitize_evaluation_for_ci(
 
     if is_private:
         sanitized.pop("queries", None)
+        sanitized.pop("skipped_queries", None)
         if isinstance(sanitized.get("baseline"), dict):
             sanitized["baseline"].pop("queries", None)
+            sanitized["baseline"].pop("skipped_queries", None)
         if isinstance(sanitized.get("adapted"), dict):
             sanitized["adapted"].pop("queries", None)
+            sanitized["adapted"].pop("skipped_queries", None)
         sanitized["redacted"] = True
         sanitized["access_classification"] = classification
         sanitized["ci_safe"] = False
@@ -589,6 +602,12 @@ def compare_benchmark_history(
     if not filtered:
         raise BenchmarkValidationError("No benchmark history records available to compare.")
 
+    series = {(record.get("dataset_version"), record.get("split")) for record in filtered}
+    if len(series) > 1:
+        raise BenchmarkValidationError(
+            "History contains multiple dataset_version or split series; filter by dataset_version and split."
+        )
+
     baseline = filtered[baseline_index]
     current = filtered[current_index]
     digests = {
@@ -644,12 +663,17 @@ def compare_benchmark_history(
     }
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, *, embedder: Optional[Any] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run a representative benchmark safely and compare model/adapter versions over time."
     )
     parser.add_argument("--benchmark", default=None, help="Path to benchmark-v1 JSON file.")
-    parser.add_argument("--split", default="test", help="Benchmark split to evaluate (default: test).")
+    parser.add_argument("--split", default=None, help="Benchmark split to evaluate or compare (default: test).")
+    parser.add_argument(
+        "--dataset-version",
+        default=None,
+        help="Optional dataset_version filter when comparing benchmark history.",
+    )
     parser.add_argument("--collection-id", default=None, help="Optional collection_id override.")
     parser.add_argument("--storage-dir", default=None, help="Optional collection storage directory.")
     parser.add_argument("--adapter-path", default=None, help="Optional path to a saved adapter (.pt).")
@@ -680,10 +704,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.benchmark:
         from service.evaluator import run_benchmark_evaluation, write_metrics_artifact
 
+        effective_split = args.split or "test"
         evaluation = run_benchmark_evaluation(
             benchmark_path=args.benchmark,
             collection_id=args.collection_id,
-            split=args.split,
+            split=effective_split,
             storage_dir=args.storage_dir,
             use_adapter=not args.no_adapter,
             adapter_path=args.adapter_path,
@@ -691,6 +716,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             model_version=args.model_version,
             git_commit=args.git_commit,
             ci_safe_mode=True if args.ci_safe else None,
+            embedder=embedder,
         )
         adapter_ver = args.adapter_version or (
             Path(args.adapter_path).name if args.adapter_path else ("none" if args.no_adapter else "default")
@@ -698,7 +724,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         run_record = build_benchmark_run_record(
             evaluation,
             adapter_version=adapter_ver,
-            split=args.split,
+            split=effective_split,
         )
         output_payload = {"evaluation": evaluation, "run_record": run_record}
 
@@ -708,7 +734,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output_payload["comparison"] = compare_benchmark_history(
                     history,
                     dataset_version=run_record["dataset_version"],
-                    split=args.split,
+                    split=effective_split,
                 )
 
     history_source = args.compare_history or (args.history_file if not args.benchmark else None)
@@ -716,8 +742,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         history = load_benchmark_history(history_source)
         comparison = compare_benchmark_history(
             history,
-            dataset_version=output_payload.get("run_record", {}).get("dataset_version"),
-            split=args.split if args.benchmark else None,
+            dataset_version=args.dataset_version or output_payload.get("run_record", {}).get("dataset_version"),
+            split=args.split if not args.benchmark else (args.split or "test"),
         )
         if args.benchmark:
             output_payload["comparison"] = comparison

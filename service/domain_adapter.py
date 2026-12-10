@@ -8,7 +8,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from core.engine import engine
-from core.observability import emit_event, observe_histogram
+from core.model_registry import model_registry
+from core.observability import emit_event, observe_histogram, record_embedding_latency
 
 
 class DomainAdapter(nn.Module):
@@ -67,14 +68,17 @@ def train_collection_adapter(
     target_vectors: np.ndarray,
     epochs: int = 10,
     lr: float = 0.01,
+    base_model: Optional[nn.Module] = None,
 ) -> DomainAdapter:
     if epochs <= 0:
         raise ValueError("epochs must be greater than 0.")
     if lr <= 0:
         raise ValueError("lr must be greater than 0.")
-    if engine.model is not None:
-        engine.model.eval()
-        for p in engine.model.parameters():
+    frozen_target = base_model if base_model is not None else engine.model
+    if frozen_target is not None and hasattr(frozen_target, "parameters"):
+        if hasattr(frozen_target, "eval"):
+            frozen_target.eval()
+        for p in frozen_target.parameters():
             p.requires_grad = False
 
     adapter.train()
@@ -146,6 +150,7 @@ def run_collection_fine_tuning(
     lock = get_collection_lock(collection_id)
     with lock:
         try:
+            provider = model_registry.get_embedding_provider(coll.embedding_model_id)
             item_vectors = []
             target_vectors = []
             for pair in training_pairs:
@@ -156,7 +161,9 @@ def run_collection_fine_tuning(
                 item_vec = coll.get_item_vector(item_id)
                 if item_vec is None:
                     continue
-                text_vec = engine.get_text_embedding(text)
+                emb_start = time.perf_counter()
+                text_vec = provider.embed_text(text)
+                record_embedding_latency("text", provider.model_id, time.perf_counter() - emb_start)
                 item_vectors.append(item_vec)
                 target_vectors.append(text_vec)
 
@@ -176,11 +183,18 @@ def run_collection_fine_tuning(
                 )
                 return
 
+            target_device = getattr(provider, "device", None) or getattr(
+                getattr(provider, "_engine", None), "device", "cpu"
+            )
+            base_model = getattr(provider, "model", None) or getattr(
+                getattr(provider, "_engine", None), "model", None
+            )
+
             # Clone live adapter so concurrent searches never observe partially updated training weights.
             candidate_adapter = (
-                coll.adapter.clone(device=engine.device)
+                coll.adapter.clone(device=target_device)
                 if coll.adapter is not None
-                else DomainAdapter(dimension=coll.dimension).to(engine.device)
+                else DomainAdapter(dimension=coll.dimension).to(target_device)
             )
 
             trained_adapter = train_collection_adapter(
@@ -189,6 +203,7 @@ def run_collection_fine_tuning(
                 target_vectors=np.array(target_vectors),
                 epochs=epochs,
                 lr=lr,
+                base_model=base_model,
             )
             coll.save_adapter(trained_adapter)
             elapsed = time.perf_counter() - start

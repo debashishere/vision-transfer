@@ -49,6 +49,10 @@ _SENSITIVE_KEY_TOKENS: Tuple[str, ...] = (
 
 _DATA_URL_PATTERN = re.compile(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", re.IGNORECASE)
 _BEARER_PATTERN = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_QUERY_SECRET_PATTERN = re.compile(
+    r"([?&](?:token|api_key|apikey|secret|password|passwd|auth|key|signature|sig)=)([^&\s'\"`]+)",
+    re.IGNORECASE,
+)
 
 _LOCK = threading.RLock()
 _EVENT_STORE: deque[Dict[str, Any]] = deque(maxlen=500)
@@ -249,6 +253,7 @@ def _redact_value(value: Any) -> Any:
     if isinstance(value, str):
         redacted = _DATA_URL_PATTERN.sub("[REDACTED]", value)
         redacted = _BEARER_PATTERN.sub("Bearer [REDACTED]", redacted)
+        redacted = _QUERY_SECRET_PATTERN.sub(r"\1[REDACTED]", redacted)
         return redacted
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -335,10 +340,13 @@ def emit_event(
     event_name: str,
     *,
     count_as_request: bool = True,
+    level: Optional[str] = None,
     **payload: Any,
 ) -> Dict[str, Any]:
     request_id = payload.pop("request_id", None) or get_current_request_id()
     collection_id = payload.pop("collection_id", None)
+    if collection_id is not None:
+        collection_id = _redact_value(collection_id)
     model_version = payload.pop("model_version", None) or _default_model_version()
     adapter_version = payload.pop("adapter_version", None) or "none"
     duration_ms = payload.pop("duration_ms", 0.0)
@@ -362,7 +370,13 @@ def emit_event(
             event[key_str] = _redact_value(value)
 
     event_lower = event_name.lower()
-    is_failure = "error" in event_lower or "failed" in event_lower or bool(event.get("error_type"))
+    normalized_level = level.lower() if isinstance(level, str) else None
+    is_warning = normalized_level == "warning"
+    is_failure = (
+        False
+        if is_warning
+        else ("error" in event_lower or "failed" in event_lower or bool(event.get("error_type")))
+    )
     error_type = str(event.get("error_type") or "unknown_error")
     coll_label = str(collection_id) if collection_id is not None else "none"
 
@@ -398,6 +412,8 @@ def emit_event(
     serialized = json.dumps(event)
     if is_failure:
         logger.error(serialized)
+    elif is_warning:
+        logger.warning(serialized)
     else:
         logger.info(serialized)
 

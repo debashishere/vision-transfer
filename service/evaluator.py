@@ -17,6 +17,7 @@ from core.collection_manager import (
     matches_filter,
 )
 from core.engine import engine
+from core.model_registry import UnsupportedModalityError, model_registry
 
 
 def _resolve_git_commit() -> str:
@@ -37,9 +38,51 @@ def _resolve_git_commit() -> str:
     return os.environ.get("GITHUB_SHA") or "unknown"
 
 
-def _resolve_model_version(embedder: Optional[Any] = None) -> str:
-    active_embedder = embedder or engine
-    return getattr(active_embedder, "model_name", None) or "unknown"
+def _resolve_embedder(
+    collection: Optional[CollectionInstance] = None,
+    embedder: Optional[Any] = None,
+    *,
+    load: bool = True,
+) -> Any:
+    if embedder is not None:
+        return embedder
+    if collection is not None:
+        model_id = getattr(collection, "embedding_model_id", None)
+        if load:
+            return model_registry.get_embedding_provider(model_id)
+        return model_registry.resolve_embedding_provider(model_id)
+    return engine
+
+
+def _embed_image(active_embedder: Any, image: Any) -> np.ndarray:
+    if hasattr(active_embedder, "embed_image"):
+        return np.asarray(active_embedder.embed_image(image), dtype=np.float32)
+    return np.asarray(active_embedder.get_embedding(image), dtype=np.float32)
+
+
+def _embed_text(active_embedder: Any, text: str) -> np.ndarray:
+    if hasattr(active_embedder, "embed_text"):
+        return np.asarray(active_embedder.embed_text(text), dtype=np.float32)
+    return np.asarray(active_embedder.get_text_embedding(text), dtype=np.float32)
+
+
+def _supports_text(active_embedder: Any) -> bool:
+    return bool(getattr(active_embedder, "supports_text", True))
+
+
+def _resolve_model_version(
+    embedder: Optional[Any] = None,
+    collection: Optional[CollectionInstance] = None,
+) -> str:
+    if embedder is not None:
+        return (
+            getattr(embedder, "model_id", None)
+            or getattr(embedder, "model_name", None)
+            or "unknown"
+        )
+    if collection is not None:
+        return getattr(collection, "embedding_model_id", None) or "unknown"
+    return getattr(engine, "model_name", None) or "unknown"
 
 
 def _resolve_relative_path(raw_path: str, base_dir: Path) -> str:
@@ -77,7 +120,7 @@ def load_manifest(manifest_path: str | Path) -> Dict[str, Any]:
 def _normalize_query_vector(query: str, modality: str, embedder: Optional[Any] = None) -> np.ndarray:
     active_embedder = embedder or engine
     if modality == "text":
-        return np.asarray(active_embedder.get_text_embedding(query), dtype=np.float32)
+        return _embed_text(active_embedder, query)
     if modality == "image":
         if not isinstance(query, (str, Path)):
             raise ValueError("Image modality requires an image path or file-like input.")
@@ -85,7 +128,7 @@ def _normalize_query_vector(query: str, modality: str, embedder: Optional[Any] =
 
         with Image.open(query) as image:
             image = image.convert("RGB")
-            return np.asarray(active_embedder.get_embedding(image), dtype=np.float32)
+            return _embed_image(active_embedder, image)
     raise ValueError(f"Unsupported modality: {modality}")
 
 
@@ -245,6 +288,7 @@ def evaluate_manifest(
     model_version: Optional[str] = None,
     git_commit: Optional[str] = None,
     embedder: Optional[Any] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
     if not isinstance(manifest, dict):
         raise ValueError("Manifest must be a dictionary.")
@@ -258,12 +302,34 @@ def evaluate_manifest(
     if collection is None:
         raise ValueError(f"Collection '{manifest_collection_id}' not found.")
 
+    active_embedder = _resolve_embedder(collection, embedder=embedder, load=True)
+    supports_text = _supports_text(active_embedder)
+
     records = []
+    skipped_queries: List[Dict[str, str]] = []
     by_modality_records: Dict[str, List[Dict[str, Any]]] = {}
 
     for query in manifest.get("queries", []):
         query_id = query["query_id"]
         modality = query.get("modality", "text")
+        if modality == "text" and not supports_text:
+            if validate_modalities:
+                bound_model_id = (
+                    getattr(collection, "embedding_model_id", None)
+                    or _resolve_model_version(embedder=active_embedder, collection=collection)
+                )
+                raise UnsupportedModalityError(
+                    f"Collection '{manifest_collection_id}' is bound to image-only embedding model "
+                    f"'{bound_model_id}' and does not support text queries (query_id='{query_id}')."
+                )
+            skipped_queries.append(
+                {
+                    "query_id": query_id,
+                    "modality": modality,
+                    "reason": "unsupported_modality",
+                }
+            )
+            continue
         target_text = query.get("query") or query.get("image_path")
         if target_text is None:
             raise ValueError(f"Query '{query_id}' has no query string or image path.")
@@ -284,7 +350,7 @@ def evaluate_manifest(
             group_by=group_by,
             filter_dict=filter_dict,
             use_adapter=use_adapter,
-            embedder=embedder,
+            embedder=active_embedder,
         )
         ranked_item_ids = [entry["item_id"] for entry in ranked_results]
         filter_correct = all(
@@ -353,10 +419,22 @@ def evaluate_manifest(
     return {
         "dataset_version": manifest.get("dataset_version", "unknown"),
         "collection_id": manifest_collection_id,
-        "model_version": model_version or _resolve_model_version(embedder=embedder),
+        "embedding_model_id": (
+            getattr(collection, "embedding_model_id", None)
+            or getattr(active_embedder, "model_id", None)
+            or getattr(active_embedder, "model_name", None)
+        ),
+        "dimension": (
+            getattr(collection, "dimension", None)
+            or getattr(active_embedder, "dimension", None)
+        ),
+        "supports_text": supports_text,
+        "model_version": model_version or _resolve_model_version(embedder=active_embedder, collection=collection),
         "git_commit": git_commit or _resolve_git_commit(),
         "labels_digest": manifest.get("labels_digest") or compute_labels_digest(manifest),
         "query_count": len(records),
+        "skipped_query_count": len(skipped_queries),
+        "skipped_queries": skipped_queries,
         "queries": records,
         "metrics": metrics,
     }
@@ -367,21 +445,27 @@ def seed_collection_from_manifest(
     collection_id: Optional[str] = None,
     manager: Optional[CollectionManager] = None,
     embedder: Optional[Any] = None,
+    embedding_model_id: Optional[str] = None,
+    vision_enricher_id: Optional[str] = None,
 ) -> CollectionInstance:
     """Create and seed a collection with the manifest's items via the production embedding flow."""
     target_collection_id = manifest.get("collection_id") or collection_id
     if not target_collection_id:
         raise ValueError("collection_id is required to seed a manifest collection.")
 
-    active_embedder = embedder or engine
     active_manager = manager or collection_manager
     collection = active_manager.get_collection(target_collection_id)
     if collection is None:
+        resolved_model_id = embedding_model_id or manifest.get("embedding_model_id")
+        resolved_enricher_id = vision_enricher_id or manifest.get("vision_enricher_id")
         collection = active_manager.create_collection(
             collection_id=target_collection_id,
             description=manifest.get("description") or "Evaluation fixture collection",
+            embedding_model_id=resolved_model_id,
+            vision_enricher_id=resolved_enricher_id,
         )
 
+    active_embedder = _resolve_embedder(collection, embedder=embedder, load=True)
     items = manifest.get("items", [])
     if items and collection.total_items == 0:
         from PIL import Image
@@ -396,7 +480,7 @@ def seed_collection_from_manifest(
                 raise ValueError(f"Item '{item.get('item_id')}' requires 'image_path' for seeding.")
             with Image.open(image_path) as image:
                 rgb_image = image.convert("RGB")
-                vectors.append(np.asarray(active_embedder.get_embedding(rgb_image), dtype=np.float32))
+                vectors.append(_embed_image(active_embedder, rgb_image))
             item_ids.append(item["item_id"])
             group_ids.append(item.get("group_id"))
             metadatas.append(item.get("metadata"))
@@ -421,22 +505,30 @@ def run_manifest_evaluation(
     model_version: Optional[str] = None,
     git_commit: Optional[str] = None,
     embedder: Optional[Any] = None,
+    embedding_model_id: Optional[str] = None,
+    vision_enricher_id: Optional[str] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
-    """Load a manifest from disk, ensure engine & collection readiness, evaluate, and write JSON."""
+    """Load a manifest from disk, ensure collection & provider readiness, evaluate, and write JSON."""
     manifest = load_manifest(manifest_path)
     if collection_id:
         manifest["collection_id"] = collection_id
 
-    active_embedder = embedder or engine
-    if getattr(active_embedder, "model", None) is None:
-        active_embedder.initialize()
+    if embedder is not None and getattr(embedder, "model", None) is None and hasattr(embedder, "initialize"):
+        embedder.initialize()
+    manager_dim = getattr(embedder, "dimension", None) if embedder is not None else None
 
     if storage_dir is not None:
-        scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=active_embedder.dimension)
+        scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=manager_dim)
         scoped_manager.rehydrate_all()
         if seed_if_missing:
             seed_collection_from_manifest(
-                manifest, collection_id=collection_id, manager=scoped_manager, embedder=active_embedder
+                manifest,
+                collection_id=collection_id,
+                manager=scoped_manager,
+                embedder=embedder,
+                embedding_model_id=embedding_model_id,
+                vision_enricher_id=vision_enricher_id,
             )
         result = evaluate_manifest(
             manifest=manifest,
@@ -445,13 +537,19 @@ def run_manifest_evaluation(
             manager=scoped_manager,
             model_version=model_version,
             git_commit=git_commit,
-            embedder=active_embedder,
+            embedder=embedder,
+            validate_modalities=validate_modalities,
         )
     elif seed_if_missing and manifest.get("items"):
         with tempfile.TemporaryDirectory(prefix="vision-transfer-eval-") as temp_dir:
-            scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=active_embedder.dimension)
+            scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=manager_dim)
             seed_collection_from_manifest(
-                manifest, collection_id=collection_id, manager=scoped_manager, embedder=active_embedder
+                manifest,
+                collection_id=collection_id,
+                manager=scoped_manager,
+                embedder=embedder,
+                embedding_model_id=embedding_model_id,
+                vision_enricher_id=vision_enricher_id,
             )
             result = evaluate_manifest(
                 manifest=manifest,
@@ -460,7 +558,8 @@ def run_manifest_evaluation(
                 manager=scoped_manager,
                 model_version=model_version,
                 git_commit=git_commit,
-                embedder=active_embedder,
+                embedder=embedder,
+                validate_modalities=validate_modalities,
             )
     else:
         result = evaluate_manifest(
@@ -470,7 +569,8 @@ def run_manifest_evaluation(
             manager=collection_manager,
             model_version=model_version,
             git_commit=git_commit,
-            embedder=active_embedder,
+            embedder=embedder,
+            validate_modalities=validate_modalities,
         )
 
     if output_path is not None:
@@ -488,6 +588,7 @@ def evaluate_benchmark(
     git_commit: Optional[str] = None,
     ci_safe_mode: bool = False,
     embedder: Optional[Any] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
     """Load a validated benchmark split and evaluate it through the production search path."""
     from service.benchmark import (
@@ -516,6 +617,7 @@ def evaluate_benchmark(
             model_version=model_version,
             git_commit=git_commit,
             embedder=embedder,
+            validate_modalities=validate_modalities,
         )
     except Exception as exc:
         if should_redact and sensitive_values:
@@ -551,6 +653,9 @@ def run_benchmark_evaluation(
     git_commit: Optional[str] = None,
     ci_safe_mode: Optional[bool] = None,
     embedder: Optional[Any] = None,
+    embedding_model_id: Optional[str] = None,
+    vision_enricher_id: Optional[str] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
     """Load a benchmark split, seed an isolated collection if needed, evaluate, and write a safe JSON artifact."""
     from service.benchmark import (
@@ -566,16 +671,14 @@ def run_benchmark_evaluation(
     target_collection_id = collection_id or manifest.get("collection_id") or "benchmark_catalog"
     manifest["collection_id"] = target_collection_id
 
-    effective_ci_safe = (
-        ci_safe_mode
-        if ci_safe_mode is not None
-        else (os.environ.get("CI", "").lower() == "true" or not meta["ci_safe"])
+    effective_ci_safe = (not meta["ci_safe"]) or (
+        ci_safe_mode if ci_safe_mode is not None else os.environ.get("CI", "").lower() == "true"
     )
     sensitive_values = collect_sensitive_strings(manifest) if effective_ci_safe else []
 
-    active_embedder = embedder or engine
-    if getattr(active_embedder, "model", None) is None:
-        active_embedder.initialize()
+    if embedder is not None and getattr(embedder, "model", None) is None and hasattr(embedder, "initialize"):
+        embedder.initialize()
+    manager_dim = getattr(embedder, "dimension", None) if embedder is not None else None
 
     def _run_with_manager(active_manager: CollectionManager) -> Dict[str, Any]:
         if seed_if_missing and manifest.get("items"):
@@ -583,7 +686,9 @@ def run_benchmark_evaluation(
                 manifest,
                 collection_id=target_collection_id,
                 manager=active_manager,
-                embedder=active_embedder,
+                embedder=embedder,
+                embedding_model_id=embedding_model_id,
+                vision_enricher_id=vision_enricher_id,
             )
         else:
             collection = active_manager.get_collection(target_collection_id)
@@ -606,7 +711,8 @@ def run_benchmark_evaluation(
                 manager=active_manager,
                 model_version=model_version,
                 git_commit=git_commit,
-                embedder=active_embedder,
+                embedder=embedder,
+                validate_modalities=validate_modalities,
             )
         finally:
             if swapped_adapter:
@@ -614,12 +720,12 @@ def run_benchmark_evaluation(
 
     try:
         if storage_dir is not None:
-            scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=active_embedder.dimension)
+            scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=manager_dim)
             scoped_manager.rehydrate_all()
             result = _run_with_manager(scoped_manager)
         elif seed_if_missing and manifest.get("items"):
             with tempfile.TemporaryDirectory(prefix="vision-transfer-bench-") as temp_dir:
-                scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=active_embedder.dimension)
+                scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=manager_dim)
                 result = _run_with_manager(scoped_manager)
         else:
             result = _run_with_manager(collection_manager)
@@ -664,13 +770,29 @@ def _metric_value(metrics: Dict[str, Any], metric: str) -> float:
     return float(metrics.get(metric, 0.0))
 
 
+def _resolve_base_model(active_embedder: Any) -> Optional[Any]:
+    model = getattr(active_embedder, "model", None)
+    if model is not None:
+        return model
+    return getattr(getattr(active_embedder, "_engine", None), "model", None)
+
+
+def _resolve_device(active_embedder: Any) -> str:
+    return (
+        getattr(active_embedder, "device", None)
+        or getattr(getattr(active_embedder, "_engine", None), "device", None)
+        or "cpu"
+    )
+
+
 def _model_snapshot(embedder: Optional[Any] = None) -> Optional[list[tuple[str, np.ndarray]]]:
     active_embedder = embedder or engine
-    if getattr(active_embedder, "model", None) is None:
+    model = _resolve_base_model(active_embedder)
+    if model is None or not hasattr(model, "named_parameters"):
         return None
     return [
         (name, parameter.detach().cpu().numpy().copy())
-        for name, parameter in active_embedder.model.named_parameters()
+        for name, parameter in model.named_parameters()
     ]
 
 
@@ -679,13 +801,14 @@ def _model_is_unchanged(
     embedder: Optional[Any] = None,
 ) -> bool:
     active_embedder = embedder or engine
+    model = _resolve_base_model(active_embedder)
     if snapshot is None:
-        return getattr(active_embedder, "model", None) is None
-    if getattr(active_embedder, "model", None) is None:
+        return model is None or not hasattr(model, "named_parameters")
+    if model is None or not hasattr(model, "named_parameters"):
         return False
     current = [
         (name, parameter.detach().cpu().numpy())
-        for name, parameter in active_embedder.model.named_parameters()
+        for name, parameter in model.named_parameters()
     ]
     if len(snapshot) != len(current):
         return False
@@ -732,16 +855,6 @@ def _parse_training_pairs(
         return list(payload), explicit_version or "unversioned", meta
 
     raise ValueError("training_pairs must be a list, versioned dict, or JSON file path.")
-
-
-def _clone_adapter(adapter: Any, dimension: int) -> Any:
-    from service.domain_adapter import DomainAdapter
-
-    clone = DomainAdapter(dimension=dimension)
-    clone.load_state_dict(deepcopy(adapter.state_dict()))
-    device = next(adapter.parameters()).device
-    clone.to(device)
-    return clone
 
 
 def _build_metrics_comparison(
@@ -802,6 +915,7 @@ def compare_adapter_to_baseline(
     model_version: Optional[str] = None,
     git_commit: Optional[str] = None,
     embedder: Optional[Any] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate a collection before and after training or loading its isolated adapter."""
     parsed_pairs, pairs_version, pairs_meta = _parse_training_pairs(
@@ -817,10 +931,23 @@ def compare_adapter_to_baseline(
     if collection is None:
         raise ValueError(f"Collection '{manifest_collection_id}' not found.")
 
-    active_embedder = embedder or engine
+    active_embedder = _resolve_embedder(collection, embedder=embedder, load=True)
+    supports_text = _supports_text(active_embedder)
+    if should_train and not supports_text:
+        bound_model_id = (
+            getattr(collection, "embedding_model_id", None)
+            or _resolve_model_version(embedder=active_embedder, collection=collection)
+        )
+        raise UnsupportedModalityError(
+            f"Collection '{manifest_collection_id}' is bound to image-only embedding model "
+            f"'{bound_model_id}' and does not support text-pair adapter training."
+        )
     effective_epochs = int(pairs_meta.get("epochs", epochs)) if should_train else 0
     effective_lr = float(pairs_meta.get("learning_rate", learning_rate)) if should_train else 0.0
-    resolved_model_version = model_version or _resolve_model_version(embedder=active_embedder)
+    resolved_model_version = model_version or _resolve_model_version(
+        embedder=active_embedder,
+        collection=collection,
+    )
     resolved_git_commit = git_commit or _resolve_git_commit()
 
     base_snapshot = _model_snapshot(embedder=active_embedder)
@@ -832,6 +959,7 @@ def compare_adapter_to_baseline(
         model_version=resolved_model_version,
         git_commit=resolved_git_commit,
         embedder=active_embedder,
+        validate_modalities=validate_modalities,
     )
 
     item_vectors = []
@@ -846,40 +974,47 @@ def compare_adapter_to_baseline(
             if item_vector is None or not text:
                 continue
             item_vectors.append(item_vector)
-            target_vectors.append(active_embedder.get_text_embedding(text))
+            target_vectors.append(_embed_text(active_embedder, text))
         pair_ids.append(str(pair_id))
 
     if should_train and not item_vectors:
         raise ValueError("training_pairs must contain valid item_id and text values.")
 
-    from service import domain_adapter as domain_adapter_module
-    from service.domain_adapter import DomainAdapter
+    from service.domain_adapter import DomainAdapter, train_collection_adapter
 
+    base_model = _resolve_base_model(active_embedder)
+    target_device = _resolve_device(active_embedder)
     previous_adapter = collection.adapter
     if adapter_path is not None:
-        candidate_adapter = DomainAdapter.load(adapter_path, dimension=collection.dimension)
+        candidate_adapter = DomainAdapter.load(
+            adapter_path,
+            dimension=collection.dimension,
+            device=target_device,
+        )
         if should_train:
-            candidate_adapter = domain_adapter_module.train_collection_adapter(
+            candidate_adapter = train_collection_adapter(
                 adapter=candidate_adapter,
                 item_vectors=np.asarray(item_vectors),
                 target_vectors=np.asarray(target_vectors),
                 epochs=effective_epochs,
                 lr=effective_lr,
+                base_model=base_model,
             )
         adapter_source = "trained" if should_train else "loaded"
         recorded_adapter_path = str(adapter_path)
     else:
         base_candidate = (
-            _clone_adapter(previous_adapter, dimension=collection.dimension)
+            previous_adapter.clone(device=target_device)
             if previous_adapter is not None
-            else DomainAdapter(dimension=collection.dimension)
+            else DomainAdapter(dimension=collection.dimension).to(target_device)
         )
-        candidate_adapter = domain_adapter_module.train_collection_adapter(
+        candidate_adapter = train_collection_adapter(
             adapter=base_candidate,
             item_vectors=np.asarray(item_vectors),
             target_vectors=np.asarray(target_vectors),
             epochs=effective_epochs,
             lr=effective_lr,
+            base_model=base_model,
         )
         adapter_source = "trained"
         recorded_adapter_path = str(collection.adapter_path)
@@ -894,6 +1029,7 @@ def compare_adapter_to_baseline(
             model_version=resolved_model_version,
             git_commit=resolved_git_commit,
             embedder=active_embedder,
+            validate_modalities=validate_modalities,
         )
     except Exception:
         collection.adapter = previous_adapter
@@ -904,9 +1040,10 @@ def compare_adapter_to_baseline(
             "recall_at_1": 0.0,
             "mrr": 0.0,
             "filter_correctness": 0.0,
-            "text_recall_at_1": 0.0,
             "image_recall_at_1": 0.0,
         }
+        if supports_text:
+            thresholds["text_recall_at_1"] = 0.0
     else:
         thresholds = {k: float(v) for k, v in protected_metrics.items()}
 
@@ -955,6 +1092,13 @@ def compare_adapter_to_baseline(
     return {
         "dataset_version": manifest.get("dataset_version", "unknown"),
         "collection_id": manifest_collection_id,
+        "embedding_model_id": (
+            getattr(collection, "embedding_model_id", None)
+            or getattr(active_embedder, "model_id", None)
+            or getattr(active_embedder, "model_name", None)
+        ),
+        "dimension": getattr(collection, "dimension", None),
+        "supports_text": supports_text,
         "model_version": resolved_model_version,
         "git_commit": resolved_git_commit,
         "baseline": baseline,
@@ -997,15 +1141,18 @@ def run_adapter_comparison(
     model_version: Optional[str] = None,
     git_commit: Optional[str] = None,
     embedder: Optional[Any] = None,
+    embedding_model_id: Optional[str] = None,
+    vision_enricher_id: Optional[str] = None,
+    validate_modalities: bool = False,
 ) -> Dict[str, Any]:
     """Load a manifest, run baseline vs adapter comparison, and optionally write JSON artifact."""
     manifest = load_manifest(manifest_path)
     if collection_id:
         manifest["collection_id"] = collection_id
 
-    active_embedder = embedder or engine
-    if getattr(active_embedder, "model", None) is None:
-        active_embedder.initialize()
+    if embedder is not None and getattr(embedder, "model", None) is None and hasattr(embedder, "initialize"):
+        embedder.initialize()
+    manager_dim = getattr(embedder, "dimension", None) if embedder is not None else None
 
     def _run_with_manager(active_manager: CollectionManager) -> Dict[str, Any]:
         if seed_if_missing and manifest.get("items"):
@@ -1013,7 +1160,9 @@ def run_adapter_comparison(
                 manifest,
                 collection_id=collection_id,
                 manager=active_manager,
-                embedder=active_embedder,
+                embedder=embedder,
+                embedding_model_id=embedding_model_id,
+                vision_enricher_id=vision_enricher_id,
             )
         return compare_adapter_to_baseline(
             manifest=manifest,
@@ -1027,16 +1176,17 @@ def run_adapter_comparison(
             manager=active_manager,
             model_version=model_version,
             git_commit=git_commit,
-            embedder=active_embedder,
+            embedder=embedder,
+            validate_modalities=validate_modalities,
         )
 
     if storage_dir is not None:
-        scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=active_embedder.dimension)
+        scoped_manager = CollectionManager(storage_dir=storage_dir, dimension=manager_dim)
         scoped_manager.rehydrate_all()
         result = _run_with_manager(scoped_manager)
     elif seed_if_missing and manifest.get("items"):
         with tempfile.TemporaryDirectory(prefix="vision-transfer-eval-") as temp_dir:
-            scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=active_embedder.dimension)
+            scoped_manager = CollectionManager(storage_dir=temp_dir, dimension=manager_dim)
             result = _run_with_manager(scoped_manager)
     else:
         result = _run_with_manager(collection_manager)
@@ -1055,7 +1205,7 @@ def write_metrics_artifact(metrics_payload: Dict[str, Any], output_path: str | P
     return output
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, *, embedder: Optional[Any] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the deterministic offline retrieval evaluator on a versioned query manifest."
     )
@@ -1132,6 +1282,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             model_version=args.model_version,
             git_commit=args.git_commit,
             ci_safe_mode=True if args.ci_safe else None,
+            embedder=embedder,
         )
         return 0
 
@@ -1158,6 +1309,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             seed_if_missing=not args.no_seed,
             model_version=args.model_version,
             git_commit=args.git_commit,
+            embedder=embedder,
         )
         return 1 if comparison["selection"]["status"] == "rejected" else 0
 
@@ -1170,6 +1322,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         seed_if_missing=not args.no_seed,
         model_version=args.model_version,
         git_commit=args.git_commit,
+        embedder=embedder,
     )
     return 0
 

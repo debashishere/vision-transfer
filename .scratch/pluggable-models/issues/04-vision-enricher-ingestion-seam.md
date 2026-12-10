@@ -4,11 +4,11 @@
 
 **Blocked by:** 02: Per-Collection Embedding Binding, Persistence, and Dimension-Safe Search
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] Defines the `Vision Enricher` plugin interface and supports registering/listing enrichers in `Model Registry` and `GET /models`
-- [ ] `POST /collections` accepts an optional `vision_enricher_id`, persists it in `Collection Store`, and validates that the identifier is registered
-- [ ] Both JSON (`POST /collections/{id}/items`) and multipart (`POST /collections/{id}/items/upload`) ingestion invoke the collection's bound `Vision Enricher` when configured
-- [ ] Extracted enrichment fields merge into `Item Metadata` without overwriting keys explicitly provided by the caller
-- [ ] Enricher exceptions or timeouts log structured warning events and surface non-fatal warnings without failing item vector indexing
-- [ ] End-to-end tests verify metadata merging, caller-key precedence, and fault-tolerant ingestion when an enricher fails or times out
+- [x] Defines the `Vision Enricher` plugin interface and supports registering/listing enrichers in `Model Registry` and `GET /models`
+- [x] `POST /collections` accepts an optional `vision_enricher_id`, persists it in `Collection Store`, and validates that the identifier is registered
+- [x] Both JSON (`POST /collections/{id}/items`) and multipart (`POST /collections/{id}/items/upload`) ingestion invoke the collection's bound `Vision Enricher` when configured
+- [x] Extracted enrichment fields merge into `Item Metadata` without overwriting keys explicitly provided by the caller
+- [x] Enricher exceptions or timeouts log structured warning events and surface non-fatal warnings without failing item vector indexing
+- [x] End-to-end tests verify metadata merging, caller-key precedence, and fault-tolerant ingestion when an enricher fails or times out

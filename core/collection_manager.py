@@ -12,10 +12,15 @@ import torch
 import faiss
 import numpy as np
 
+from core.model_registry import UnknownModelError, model_registry
 from core.observability import emit_event, observe_histogram, set_gauge
 
 
 COLLECTION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+class CollectionModelConflictError(Exception):
+    """Raised when attempting to change the bound embedding model of a populated collection."""
 
 
 def matches_filter(metadata: Dict[str, Any], filter_dict: Optional[Dict[str, Any]]) -> bool:
@@ -44,13 +49,26 @@ def matches_filter(metadata: Dict[str, Any], filter_dict: Optional[Dict[str, Any
                     elif op in ("$in", "in"):
                         if not isinstance(target, (list, tuple, set, frozenset)):
                             return False
-                        matched = value in target
+                        if isinstance(value, (list, tuple, set, frozenset)):
+                            matched = any(item in target for item in value)
+                        else:
+                            matched = value in target
+                    elif op in ("$contains", "contains"):
+                        if isinstance(value, (list, tuple, set, frozenset)):
+                            matched = target in value
+                        elif isinstance(value, str) and isinstance(target, str):
+                            matched = target in value
+                        else:
+                            matched = False
                     else:
                         return False
                 except TypeError:
                     return False
                 if not matched:
                     return False
+        elif isinstance(value, list) and not isinstance(condition, list):
+            if condition not in value:
+                return False
         elif value != condition:
             return False
     return True
@@ -59,10 +77,19 @@ def matches_filter(metadata: Dict[str, Any], filter_dict: Optional[Dict[str, Any
 class CollectionInstance:
     """Encapsulates an isolated FAISS index and SQLite metadata store for a collection."""
 
-    def __init__(self, collection_id: str, storage_path: Path, dimension: int = 512):
+    def __init__(
+        self,
+        collection_id: str,
+        storage_path: Path,
+        dimension: int = 512,
+        embedding_model_id: Optional[str] = None,
+        vision_enricher_id: Optional[str] = None,
+    ):
         self.collection_id = collection_id
         self.storage_path = Path(storage_path)
-        self.dimension = dimension
+        self.dimension = int(dimension)
+        self.embedding_model_id = embedding_model_id or model_registry.default_model_id
+        self.vision_enricher_id = vision_enricher_id
         self.storage_path.mkdir(parents=True, exist_ok=True)
 
         self.db_path = self.storage_path / "metadata.db"
@@ -299,9 +326,27 @@ class CollectionInstance:
         return "adapter-v1"
 
     def save_adapter(self, adapter: Any) -> None:
+        start = time.perf_counter()
         with self._lock:
+            try:
+                adapter.save(self.adapter_path)
+            except Exception as exc:
+                set_gauge(
+                    "vision_transfer_adapter_readiness",
+                    1.0 if self.adapter is not None else 0.0,
+                    labels={"collection_id": self.collection_id},
+                )
+                emit_event(
+                    "adapter_save_failed",
+                    count_as_request=False,
+                    collection_id=self.collection_id,
+                    adapter_version=self.adapter_version,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    duration_ms=(time.perf_counter() - start) * 1000,
+                )
+                raise
             self.adapter = adapter
-            self.adapter.save(self.adapter_path)
             set_gauge(
                 "vision_transfer_adapter_readiness",
                 1.0,
@@ -312,17 +357,16 @@ class CollectionInstance:
                 count_as_request=False,
                 collection_id=self.collection_id,
                 adapter_version=self.adapter_version,
+                duration_ms=(time.perf_counter() - start) * 1000,
             )
 
     def apply_adapter(self, vector: np.ndarray) -> np.ndarray:
         with self._lock:
             if self.adapter is None:
                 return vector
-            from core.engine import engine
-            device = engine.device
+            device = next(self.adapter.parameters()).device
             with torch.no_grad():
                 t = torch.tensor(vector, dtype=torch.float32).to(device)
-                self.adapter.to(device)
                 projected = self.adapter(t)
                 return projected.cpu().numpy()
 
@@ -461,6 +505,28 @@ class CollectionInstance:
                 })
             return samples
 
+    def rebind_embedding_model(self, embedding_model_id: str, dimension: int) -> None:
+        """Rebinds an empty collection to a new embedding model and resizes its FAISS index."""
+        with self._lock:
+            if self.index.ntotal > 0:
+                raise CollectionModelConflictError(
+                    f"Cannot change embedding_model_id of collection '{self.collection_id}' after items are indexed."
+                )
+            new_dim = int(dimension)
+            self.embedding_model_id = embedding_model_id
+            if self.dimension != new_dim:
+                self.dimension = new_dim
+                self.index = faiss.IndexFlatIP(self.dimension)
+                self.adapter = None
+                if self.adapter_path.exists():
+                    self.adapter_path.unlink(missing_ok=True)
+                set_gauge(
+                    "vision_transfer_adapter_readiness",
+                    0.0,
+                    labels={"collection_id": self.collection_id},
+                )
+            self.save_snapshot()
+
     def close(self) -> None:
         """Safely closes the SQLite connection."""
         with self._lock:
@@ -471,11 +537,12 @@ class CollectionInstance:
 class CollectionManager:
     """Manages collection lifecycles, memory instances, and disk persistence."""
 
-    def __init__(self, storage_dir: Path | str, dimension: int = 512):
+    def __init__(self, storage_dir: Path | str, dimension: Optional[int] = None):
         self.storage_dir = Path(storage_dir)
         self.collections_dir = self.storage_dir / "collections"
         self.collections_dir.mkdir(parents=True, exist_ok=True)
-        self.dimension = dimension
+        self._explicit_dimension = dimension is not None
+        self.dimension = 512 if dimension is None else int(dimension)
         self._collections: Dict[str, CollectionInstance] = {}
 
     def _validate_collection_id(self, collection_id: str) -> None:
@@ -489,10 +556,30 @@ class CollectionManager:
         collection_id: str,
         description: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        embedding_model_id: Optional[str] = None,
+        vision_enricher_id: Optional[str] = None,
     ) -> CollectionInstance:
         start = time.perf_counter()
         try:
             self._validate_collection_id(collection_id)
+            provider = model_registry.resolve_embedding_provider(embedding_model_id)
+            resolved_model_id = provider.model_id
+            resolved_enricher_id: Optional[str] = None
+            if vision_enricher_id is not None:
+                enricher = model_registry.resolve_vision_enricher(vision_enricher_id)
+                if hasattr(enricher, "check_availability"):
+                    available, reason = enricher.check_availability()
+                    if not available:
+                        raise ValueError(
+                            f"Vision enricher '{enricher.model_id}' is unavailable: "
+                            f"{reason or 'runtime dependencies or weights are missing.'}"
+                        )
+                resolved_enricher_id = enricher.model_id
+            resolved_dimension = (
+                int(provider.dimension)
+                if (embedding_model_id is not None or not self._explicit_dimension)
+                else self.dimension
+            )
 
             target_dir = self.collections_dir / collection_id
             if collection_id in self._collections or target_dir.exists():
@@ -504,7 +591,9 @@ class CollectionManager:
                     "collection_id": collection_id,
                     "description": description or "",
                     "metadata": metadata or {},
-                    "dimension": self.dimension,
+                    "embedding_model_id": resolved_model_id,
+                    "dimension": resolved_dimension,
+                    "vision_enricher_id": resolved_enricher_id,
                 }
                 config_file = target_dir / "config.json"
                 with open(config_file, "w", encoding="utf-8") as f:
@@ -513,7 +602,9 @@ class CollectionManager:
                 instance = CollectionInstance(
                     collection_id=collection_id,
                     storage_path=target_dir,
-                    dimension=self.dimension,
+                    dimension=resolved_dimension,
+                    embedding_model_id=resolved_model_id,
+                    vision_enricher_id=resolved_enricher_id,
                 )
             except Exception:
                 shutil.rmtree(target_dir, ignore_errors=True)
@@ -540,6 +631,52 @@ class CollectionManager:
 
     def get_collection(self, collection_id: str) -> Optional[CollectionInstance]:
         return self._collections.get(collection_id)
+
+    def update_collection(
+        self,
+        collection_id: str,
+        description: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        embedding_model_id: Optional[str] = None,
+    ) -> Optional[CollectionInstance]:
+        self._validate_collection_id(collection_id)
+        instance = self._collections.get(collection_id)
+        if instance is None:
+            return None
+
+        if embedding_model_id is not None and embedding_model_id != instance.embedding_model_id:
+            if instance.total_items > 0:
+                raise CollectionModelConflictError(
+                    f"Cannot change embedding_model_id of collection '{collection_id}' after items are indexed."
+                )
+            provider = model_registry.resolve_embedding_provider(embedding_model_id)
+            instance.rebind_embedding_model(provider.model_id, int(provider.dimension))
+
+        config_file = instance.storage_path / "config.json"
+        cfg: Dict[str, Any] = {
+            "collection_id": collection_id,
+            "description": "",
+            "metadata": {},
+        }
+        if config_file.exists():
+            try:
+                with open(config_file, "r", encoding="utf-8") as f:
+                    cfg.update(json.load(f))
+            except Exception:
+                pass
+
+        if description is not None:
+            cfg["description"] = description
+        if metadata is not None:
+            cfg["metadata"] = metadata
+        cfg["embedding_model_id"] = instance.embedding_model_id
+        cfg["dimension"] = instance.dimension
+        cfg["vision_enricher_id"] = instance.vision_enricher_id
+
+        with open(config_file, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+
+        return instance
 
     def delete_collection(self, collection_id: str) -> bool:
         """Safely closes connections, clears in-memory instance, and purges on-disk assets."""
@@ -587,6 +724,9 @@ class CollectionManager:
             summaries.append(
                 {
                     "collection_id": coll_id,
+                    "embedding_model_id": instance.embedding_model_id,
+                    "dimension": instance.dimension,
+                    "vision_enricher_id": instance.vision_enricher_id,
                     "total_items": instance.total_items,
                     "description": desc,
                     "metadata": meta,
@@ -609,12 +749,18 @@ class CollectionManager:
                     continue
 
                 dimension = self.dimension
+                embedding_model_id = model_registry.default_model_id
+                vision_enricher_id = None
                 config_file = item / "config.json"
                 if config_file.exists():
                     try:
                         with open(config_file, "r", encoding="utf-8") as f:
                             cfg = json.load(f)
-                            dimension = cfg.get("dimension", self.dimension)
+                            dimension = cfg.get("dimension") or self.dimension
+                            embedding_model_id = (
+                                cfg.get("embedding_model_id") or model_registry.default_model_id
+                            )
+                            vision_enricher_id = cfg.get("vision_enricher_id")
                     except Exception:
                         pass
 
@@ -623,6 +769,8 @@ class CollectionManager:
                         collection_id=coll_id,
                         storage_path=item,
                         dimension=dimension,
+                        embedding_model_id=embedding_model_id,
+                        vision_enricher_id=vision_enricher_id,
                     )
                 except Exception as exc:
                     emit_event(

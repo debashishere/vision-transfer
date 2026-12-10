@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,9 +22,6 @@ class QualityGateFailure(RuntimeError):
 
 
 def _resolve_git_commit() -> str:
-    env_sha = os.environ.get("GITHUB_SHA")
-    if env_sha:
-        return env_sha
     try:
         completed = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -38,7 +36,7 @@ def _resolve_git_commit() -> str:
                 return commit
     except Exception:
         pass
-    return "unknown"
+    return os.environ.get("GITHUB_SHA") or "unknown"
 
 
 def _lookup_metric_value(metrics: Dict[str, Any], metric: str) -> Optional[float]:
@@ -163,10 +161,8 @@ def build_quality_gate_artifact(
 
         expected_lookup = _lookup_metric_value(expected_metrics, metric) if expected_metrics else None
         expected_value = expected_lookup if expected_lookup is not None else base_threshold
-        if metric in explicit_thresholds:
+        if metric in explicit_thresholds or metric in expected_thresholds:
             min_allowed = max(base_threshold, expected_value - metric_tolerance)
-        elif metric in expected_thresholds:
-            min_allowed = max(base_threshold, expected_value) - metric_tolerance
         else:
             min_allowed = expected_value - metric_tolerance
 
@@ -235,6 +231,43 @@ def run_quality_gate(
     if not artifact["gate"]["passed"]:
         raise QualityGateFailure(artifact)
     return artifact
+
+
+def run_manifest_quality_gate(
+    manifest_path: str | Path,
+    output_path: str | Path,
+    thresholds: Optional[Dict[str, float]] = None,
+    identifiers: Optional[Dict[str, str]] = None,
+    expected: Optional[Dict[str, Any]] = None,
+    tolerance: Optional[float] = None,
+    tolerances: Optional[Dict[str, float]] = None,
+    evaluation_output_path: Optional[str | Path] = None,
+    storage_dir: Optional[str | Path] = None,
+    use_adapter: bool = True,
+    embedder: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Evaluate a query manifest with an optional injected embedder and enforce the quality gate."""
+    from service.evaluator import run_manifest_evaluation
+
+    provided = dict(identifiers or {})
+    evaluation = run_manifest_evaluation(
+        manifest_path=manifest_path,
+        output_path=evaluation_output_path,
+        storage_dir=storage_dir,
+        use_adapter=use_adapter,
+        model_version=provided.get("model_version"),
+        git_commit=provided.get("git_commit"),
+        embedder=embedder,
+    )
+    return run_quality_gate(
+        evaluation=evaluation,
+        output_path=output_path,
+        thresholds=thresholds,
+        identifiers=provided or None,
+        expected=expected,
+        tolerance=tolerance,
+        tolerances=tolerances,
+    )
 
 
 def _parse_key_value_floats(
@@ -307,20 +340,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     git_commit = args.git_commit or None
     model_version = args.model_version or None
 
-    if args.manifest:
-        from service.evaluator import run_manifest_evaluation
-
-        evaluation = run_manifest_evaluation(
-            manifest_path=args.manifest,
-            output_path=args.evaluation_output,
-            storage_dir=args.storage_dir,
-            model_version=model_version,
-            git_commit=git_commit,
-        )
-    else:
-        with Path(args.evaluation).open("r", encoding="utf-8") as handle:
-            evaluation = json.load(handle)
-
     expected = None
     if args.expected:
         with Path(args.expected).open("r", encoding="utf-8") as handle:
@@ -329,23 +348,46 @@ def main(argv: Optional[List[str]] = None) -> int:
     thresholds = _parse_key_value_floats(args.threshold, parser, "--threshold")
     tolerances = _parse_key_value_floats(args.metric_tolerance, parser, "--metric-tolerance")
 
+    identifiers: Dict[str, str] = {}
+    if model_version is not None:
+        identifiers["model_version"] = model_version
+    if git_commit is not None:
+        identifiers["git_commit"] = git_commit
+    if args.adapter_version is not None:
+        identifiers["adapter_version"] = args.adapter_version
+
     try:
-        identifiers: Dict[str, str] = {
-            "model_version": model_version or evaluation.get("model_version", "unknown"),
-            "git_commit": git_commit or evaluation.get("git_commit") or _resolve_git_commit(),
-        }
-        if args.adapter_version is not None:
-            identifiers["adapter_version"] = args.adapter_version
-        run_quality_gate(
-            evaluation=evaluation,
-            output_path=args.output,
-            thresholds=thresholds or None,
-            identifiers=identifiers,
-            expected=expected,
-            tolerance=args.tolerance,
-            tolerances=tolerances or None,
+        if args.manifest:
+            run_manifest_quality_gate(
+                manifest_path=args.manifest,
+                output_path=args.output,
+                thresholds=thresholds or None,
+                identifiers=identifiers or None,
+                expected=expected,
+                tolerance=args.tolerance,
+                tolerances=tolerances or None,
+                evaluation_output_path=args.evaluation_output,
+                storage_dir=args.storage_dir,
+            )
+        else:
+            with Path(args.evaluation).open("r", encoding="utf-8") as handle:
+                evaluation = json.load(handle)
+            run_quality_gate(
+                evaluation=evaluation,
+                output_path=args.output,
+                thresholds=thresholds or None,
+                identifiers=identifiers or None,
+                expected=expected,
+                tolerance=args.tolerance,
+                tolerances=tolerances or None,
+            )
+    except QualityGateFailure as exc:
+        violations = exc.artifact.get("gate", {}).get("violations", [])
+        summary = ", ".join(
+            f"{v['metric']}={v['observed']:.4f} (< {v['threshold']:.4f})"
+            for v in violations
         )
-    except QualityGateFailure:
+        print(f"Quality gate failed: {summary}", file=sys.stderr)
         return 1
     return 0
 

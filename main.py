@@ -1,4 +1,6 @@
+import asyncio
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
@@ -7,8 +9,10 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from core.collection_manager import collection_manager
+from core.collection_manager import CollectionModelConflictError, collection_manager
+from core.enrichment import enrich_item_metadata_best_effort
 from core.engine import ModelNotReadyError, engine
+from core.model_registry import UnsupportedModalityError, model_registry
 from core.observability import (
     emit_event,
     observability_context,
@@ -53,6 +57,14 @@ class CreateCollectionRequest(BaseModel):
     collection_id: str
     description: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    embedding_model_id: Optional[str] = None
+    vision_enricher_id: Optional[str] = None
+
+
+class UpdateCollectionRequest(BaseModel):
+    description: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
+    embedding_model_id: Optional[str] = None
 
 
 class CollectionItemRequest(BaseModel):
@@ -74,10 +86,15 @@ def create_collection(payload: CreateCollectionRequest):
                 collection_id=payload.collection_id,
                 description=payload.description,
                 metadata=payload.metadata,
+                embedding_model_id=payload.embedding_model_id,
+                vision_enricher_id=payload.vision_enricher_id,
             )
             return {
                 "status": "success",
                 "collection_id": coll.collection_id,
+                "embedding_model_id": coll.embedding_model_id,
+                "dimension": coll.dimension,
+                "vision_enricher_id": coll.vision_enricher_id,
                 "message": "Collection created successfully.",
             }
         except ValueError as e:
@@ -85,10 +102,39 @@ def create_collection(payload: CreateCollectionRequest):
 
 @app.get("/collections", tags=["Collections"])
 def list_collections():
-    return {
-        "status": "success",
-        "collections": collection_manager.list_collections(),
-    }
+    with track_request("rest", "list_collections"):
+        return {
+            "status": "success",
+            "collections": collection_manager.list_collections(),
+        }
+
+
+@app.patch("/collections/{collection_id}", tags=["Collections"])
+def update_collection(collection_id: str, payload: UpdateCollectionRequest):
+    with track_request("rest", "update_collection"):
+        try:
+            coll = collection_manager.update_collection(
+                collection_id=collection_id,
+                description=payload.description,
+                metadata=payload.metadata,
+                embedding_model_id=payload.embedding_model_id,
+            )
+        except CollectionModelConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if coll is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Collection '{collection_id}' not found.",
+            )
+        return {
+            "status": "success",
+            "collection_id": coll.collection_id,
+            "embedding_model_id": coll.embedding_model_id,
+            "dimension": coll.dimension,
+            "message": "Collection updated successfully.",
+        }
 
 @app.delete("/collections/{collection_id}", tags=["Collections"])
 def delete_collection(collection_id: str):
@@ -124,6 +170,131 @@ def delete_collection(collection_id: str):
         }
 
 
+def _persist_ingested_batch(
+    *,
+    coll: Any,
+    collection_id: str,
+    request_id: str,
+    start: float,
+    vectors: List[Any],
+    item_ids: List[str],
+    group_ids: List[Optional[str]],
+    metadatas: List[Optional[Dict[str, Any]]],
+    failed_items: List[Dict[str, Any]],
+    warnings: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    import numpy as np
+
+    if vectors:
+        try:
+            coll.add_items(
+                vectors=np.stack(vectors),
+                item_ids=item_ids,
+                group_ids=group_ids,
+                metadatas=metadatas,
+            )
+            emit_event(
+                "items_ingested",
+                request_id=request_id,
+                collection_id=collection_id,
+                adapter_version=coll.adapter_version,
+                result_count=len(item_ids),
+                ingested_count=len(item_ids),
+                total_items=coll.total_items,
+                failed_count=len(failed_items),
+                warning_count=len(warnings),
+                duration_ms=(time.perf_counter() - start) * 1000,
+            )
+        except Exception as exc:
+            emit_event(
+                "ingestion_failed",
+                request_id=request_id,
+                collection_id=collection_id,
+                adapter_version=coll.adapter_version,
+                error_type="persist_error",
+                error=str(exc),
+                result_count=0,
+                duration_ms=(time.perf_counter() - start) * 1000,
+            )
+            raise HTTPException(status_code=400, detail=f"Failed to persist items: {exc}")
+    else:
+        emit_event(
+            "ingestion_failed",
+            request_id=request_id,
+            collection_id=collection_id,
+            adapter_version=coll.adapter_version,
+            error_type="all_items_failed",
+            failed_items_count=len(failed_items),
+            result_count=0,
+            duration_ms=(time.perf_counter() - start) * 1000,
+        )
+
+    return {
+        "status": "success",
+        "collection_id": collection_id,
+        "ingested_count": len(item_ids),
+        "total_items": coll.total_items,
+        "failed_items": failed_items,
+        "warnings": warnings,
+    }
+
+
+def _parse_upload_item_ids(form: Any, expected_count: int) -> List[str]:
+    raw_list = form.getlist("item_ids")
+    if not raw_list:
+        raise HTTPException(status_code=400, detail="Field 'item_ids' is required.")
+    if len(raw_list) == 1:
+        raw_val = str(raw_list[0]).strip()
+        if raw_val.startswith("["):
+            try:
+                parsed = json.loads(raw_val)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid 'item_ids' JSON: {exc}")
+            if not isinstance(parsed, list):
+                raise HTTPException(status_code=400, detail="Field 'item_ids' must be a JSON array.")
+            ids = [str(v).strip() for v in parsed]
+        else:
+            ids = [part.strip() for part in raw_val.split(",") if part.strip()]
+    else:
+        ids = [str(v).strip() for v in raw_list]
+
+    if len(ids) != expected_count or any(not item_id for item_id in ids):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Field 'item_ids' must contain exactly {expected_count} non-empty item IDs.",
+        )
+    return ids
+
+
+def _parse_upload_metadata(raw_metadata: Any, expected_count: int) -> List[Optional[Dict[str, Any]]]:
+    if raw_metadata in (None, ""):
+        return [None] * expected_count
+    if isinstance(raw_metadata, str):
+        try:
+            parsed = json.loads(raw_metadata)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Field 'metadata' must be valid JSON: {exc}")
+    else:
+        parsed = raw_metadata
+
+    if isinstance(parsed, dict):
+        return [dict(parsed) for _ in range(expected_count)]
+    if isinstance(parsed, list) and len(parsed) == expected_count:
+        out: List[Optional[Dict[str, Any]]] = []
+        for entry in parsed:
+            if entry is not None and not isinstance(entry, dict):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Each element in 'metadata' array must be a JSON object or null.",
+                )
+            out.append(dict(entry) if entry is not None else None)
+        return out
+    raise HTTPException(
+        status_code=400,
+        detail="Field 'metadata' must be a JSON object or an array matching the uploaded files.",
+    )
+
+
 @app.post("/collections/{collection_id}/items", tags=["Collections"])
 async def ingest_collection_items(collection_id: str, payload: CollectionItemsRequest):
     """Ingest collection items from local image paths or remote image URLs."""
@@ -156,7 +327,6 @@ async def ingest_collection_items(collection_id: str, payload: CollectionItemsRe
 
         import io
         import httpx
-        import numpy as np
         from PIL import Image
 
         vectors = []
@@ -165,6 +335,8 @@ async def ingest_collection_items(collection_id: str, payload: CollectionItemsRe
         group_ids = []
         metadatas = []
         failed_items = []
+        warnings: List[Dict[str, Any]] = []
+        provider = None
 
         async with httpx.AsyncClient() as http_client:
             for item in payload.items:
@@ -216,13 +388,23 @@ async def ingest_collection_items(collection_id: str, payload: CollectionItemsRe
                         with Image.open(io.BytesIO(response.content)) as raw_img:
                             image = raw_img.convert("RGB")
 
-                    vector = engine.get_embedding(image)
-                    record_embedding_latency("image", engine.model_name, time.perf_counter() - embedding_start)
+                    if provider is None:
+                        provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+                    vector = provider.embed_image(image)
+                    record_embedding_latency("image", provider.model_id, time.perf_counter() - embedding_start)
+                    merged_metadata = await enrich_item_metadata_best_effort(
+                        coll=coll,
+                        item_id=item.item_id,
+                        image=image,
+                        caller_metadata=item.metadata,
+                        request_id=request_id,
+                        warnings=warnings,
+                    )
                     seen_item_ids.add(item.item_id)
                     vectors.append(vector)
                     item_ids.append(item.item_id)
                     group_ids.append(item.group_id)
-                    metadatas.append(item.metadata)
+                    metadatas.append(merged_metadata)
                 except ModelNotReadyError as exc:
                     emit_event(
                         "ingestion_failed",
@@ -253,56 +435,144 @@ async def ingest_collection_items(collection_id: str, payload: CollectionItemsRe
                         duration_ms=(time.perf_counter() - item_start) * 1000,
                     )
 
-        if vectors:
-            try:
-                coll.add_items(
-                    vectors=np.stack(vectors),
-                    item_ids=item_ids,
-                    group_ids=group_ids,
-                    metadatas=metadatas,
-                )
+        return _persist_ingested_batch(
+            coll=coll,
+            collection_id=collection_id,
+            request_id=request_id,
+            start=start,
+            vectors=vectors,
+            item_ids=item_ids,
+            group_ids=group_ids,
+            metadatas=metadatas,
+            failed_items=failed_items,
+            warnings=warnings,
+        )
+
+
+@app.post("/collections/{collection_id}/items/upload", tags=["Collections"])
+async def upload_collection_items(collection_id: str, request: Request):
+    """Ingest collection items via direct multipart binary image uploads."""
+    with track_request("rest", "upload_items") as (request_id, start):
+        coll = collection_manager.get_collection(collection_id)
+        if coll is None:
+            emit_event(
+                "ingestion_failed",
+                request_id=request_id,
+                collection_id=collection_id,
+                error_type="collection_not_found",
+                result_count=0,
+                duration_ms=(time.perf_counter() - start) * 1000,
+            )
+            raise HTTPException(
+                status_code=404,
+                detail=f"Collection '{collection_id}' not found.",
+            )
+
+        form = await request.form()
+        files = form.getlist("files") or form.getlist("file")
+        if not files:
+            raise HTTPException(status_code=400, detail="Field 'files' cannot be empty.")
+        for upload in files:
+            if not hasattr(upload, "read"):
+                raise HTTPException(status_code=400, detail="All 'files' entries must be uploaded image files.")
+
+        parsed_item_ids = _parse_upload_item_ids(form, len(files))
+        group_id_val = form.get("group_id")
+        group_id = str(group_id_val).strip() if isinstance(group_id_val, str) and group_id_val.strip() else None
+        parsed_metadatas = _parse_upload_metadata(form.get("metadata"), len(files))
+
+        import io
+        from PIL import Image
+
+        vectors = []
+        item_ids = []
+        seen_item_ids = set()
+        group_ids = []
+        metadatas = []
+        failed_items = []
+        warnings: List[Dict[str, Any]] = []
+        provider = None
+
+        for upload, item_id, item_meta in zip(files, parsed_item_ids, parsed_metadatas):
+            item_start = time.perf_counter()
+            if item_id in seen_item_ids:
+                err_msg = f"Duplicate item_id '{item_id}' in batch."
+                failed_items.append({"item_id": item_id, "error": err_msg})
                 emit_event(
-                    "items_ingested",
+                    "ingestion_item_failed",
+                    count_as_request=False,
                     request_id=request_id,
                     collection_id=collection_id,
                     adapter_version=coll.adapter_version,
-                    result_count=len(item_ids),
-                    ingested_count=len(item_ids),
-                    total_items=coll.total_items,
-                    failed_count=len(failed_items),
-                    duration_ms=(time.perf_counter() - start) * 1000,
+                    item_id=item_id,
+                    error_type="duplicate_item_id",
+                    error=err_msg,
+                    result_count=0,
+                    duration_ms=(time.perf_counter() - item_start) * 1000,
                 )
-            except Exception as exc:
+                continue
+
+            try:
+                content = await upload.read()
+                with Image.open(io.BytesIO(content)) as raw_img:
+                    image = raw_img.convert("RGB")
+                embedding_start = time.perf_counter()
+                if provider is None:
+                    provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+                vector = provider.embed_image(image)
+                record_embedding_latency("image", provider.model_id, time.perf_counter() - embedding_start)
+                merged_metadata = await enrich_item_metadata_best_effort(
+                    coll=coll,
+                    item_id=item_id,
+                    image=image,
+                    caller_metadata=item_meta,
+                    request_id=request_id,
+                    warnings=warnings,
+                )
+                seen_item_ids.add(item_id)
+                vectors.append(vector)
+                item_ids.append(item_id)
+                group_ids.append(group_id)
+                metadatas.append(merged_metadata)
+            except ModelNotReadyError as exc:
                 emit_event(
                     "ingestion_failed",
                     request_id=request_id,
                     collection_id=collection_id,
                     adapter_version=coll.adapter_version,
-                    error_type="persist_error",
+                    error_type="model_not_ready",
                     error=str(exc),
                     result_count=0,
                     duration_ms=(time.perf_counter() - start) * 1000,
                 )
-                raise HTTPException(status_code=400, detail=f"Failed to persist items: {exc}")
-        else:
-            emit_event(
-                "ingestion_failed",
-                request_id=request_id,
-                collection_id=collection_id,
-                adapter_version=coll.adapter_version,
-                error_type="all_items_failed",
-                failed_items_count=len(failed_items),
-                result_count=0,
-                duration_ms=(time.perf_counter() - start) * 1000,
-            )
+                raise HTTPException(status_code=503, detail=str(exc))
+            except Exception as exc:
+                failed_items.append({"item_id": item_id, "error": str(exc)})
+                emit_event(
+                    "ingestion_item_failed",
+                    count_as_request=False,
+                    request_id=request_id,
+                    collection_id=collection_id,
+                    adapter_version=coll.adapter_version,
+                    item_id=item_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    result_count=0,
+                    duration_ms=(time.perf_counter() - item_start) * 1000,
+                )
 
-        return {
-            "status": "success",
-            "collection_id": collection_id,
-            "ingested_count": len(item_ids),
-            "total_items": coll.total_items,
-            "failed_items": failed_items,
-        }
+        return _persist_ingested_batch(
+            coll=coll,
+            collection_id=collection_id,
+            request_id=request_id,
+            start=start,
+            vectors=vectors,
+            item_ids=item_ids,
+            group_ids=group_ids,
+            metadatas=metadatas,
+            failed_items=failed_items,
+            warnings=warnings,
+        )
 
 class UncertaintySampleRequest(BaseModel):
     sample_size: Optional[int] = 10
@@ -470,6 +740,30 @@ def fine_tune_collection(
                 detail="Field 'epochs' and 'learning_rate' must be greater than 0.",
             )
 
+        provider = model_registry.resolve_embedding_provider(coll.embedding_model_id)
+        if not provider.supports_text:
+            elapsed = time.perf_counter() - start
+            observe_histogram(
+                "vision_transfer_training_duration_seconds",
+                elapsed,
+                labels={"collection_id": collection_id, "status": "error"},
+            )
+            emit_event(
+                "adapter_training_failed",
+                request_id=request_id,
+                collection_id=collection_id,
+                adapter_version=coll.adapter_version,
+                error_type="unsupported_modality",
+                duration_ms=elapsed * 1000,
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Collection '{collection_id}' is bound to image-only embedding model "
+                    f"'{coll.embedding_model_id}'; text embeddings are unsupported for fine-tuning."
+                ),
+            )
+
         background_tasks.add_task(
             _run_fine_tuning_background,
             request_id=request_id,
@@ -507,6 +801,18 @@ async def search_collection(collection_id: str, request: Request):
                 detail=f"Collection '{collection_id}' not found.",
             )
 
+        def _raise_search_bad_request(detail: str, error_type: str = "validation_error") -> None:
+            emit_event(
+                "search_failed",
+                request_id=request_id,
+                collection_id=collection_id,
+                adapter_version=coll.adapter_version,
+                error_type=error_type,
+                result_count=0,
+                duration_ms=(time.perf_counter() - req_start) * 1000,
+            )
+            raise HTTPException(status_code=400, detail=detail)
+
         content_type = request.headers.get("content-type", "")
         query_text = None
         file = None
@@ -530,7 +836,7 @@ async def search_collection(collection_id: str, request: Request):
                 )
                 raise HTTPException(status_code=400, detail="Invalid JSON request body.")
             if not isinstance(body, dict):
-                raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+                _raise_search_bad_request("Request body must be a JSON object.")
             query_text = body.get("query_text")
             raw_top_k = body.get("top_k", 5)
             group_by = bool(body.get("group_by", False))
@@ -560,57 +866,46 @@ async def search_collection(collection_id: str, request: Request):
             elif isinstance(raw_filter, dict):
                 filter_dict = raw_filter
             elif raw_filter not in (None, ""):
-                raise HTTPException(status_code=400, detail="Field 'filter' must be a JSON object.")
+                _raise_search_bad_request("Field 'filter' must be a JSON object.")
         else:
-            emit_event(
-                "search_failed",
-                request_id=request_id,
-                collection_id=collection_id,
-                adapter_version=coll.adapter_version,
+            _raise_search_bad_request(
+                "Unsupported Media Type. Use application/json or multipart/form-data.",
                 error_type="unsupported_media_type",
-                result_count=0,
-                duration_ms=(time.perf_counter() - req_start) * 1000,
-            )
-            raise HTTPException(
-                status_code=400,
-                detail="Unsupported Media Type. Use application/json or multipart/form-data.",
             )
 
         try:
             top_k = int(raw_top_k)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="Field 'top_k' must be an integer >= 1.")
+            _raise_search_bad_request("Field 'top_k' must be an integer >= 1.")
         if top_k < 1:
-            raise HTTPException(status_code=400, detail="Field 'top_k' must be >= 1.")
+            _raise_search_bad_request("Field 'top_k' must be >= 1.")
         if filter_dict is not None and not isinstance(filter_dict, dict):
-            raise HTTPException(status_code=400, detail="Field 'filter' must be a JSON object.")
+            _raise_search_bad_request("Field 'filter' must be a JSON object.")
 
         normalized_text = query_text.strip() if isinstance(query_text, str) else None
         if file is not None and normalized_text:
-            raise HTTPException(
-                status_code=400,
-                detail="Provide either 'file' or 'query_text', not both.",
-            )
+            _raise_search_bad_request("Provide either 'file' or 'query_text', not both.")
         if file is not None:
             if not hasattr(file, "read"):
-                raise HTTPException(status_code=400, detail="Field 'file' must be an uploaded image file.")
+                _raise_search_bad_request("Field 'file' must be an uploaded image file.")
             modality = "image"
         elif normalized_text:
             modality = "text"
             query_text = normalized_text
         else:
-            emit_event(
-                "search_failed",
-                request_id=request_id,
-                collection_id=collection_id,
-                adapter_version=coll.adapter_version,
+            _raise_search_bad_request(
+                "Search requires either 'file' or 'query_text'.",
                 error_type="missing_query",
-                result_count=0,
-                duration_ms=(time.perf_counter() - req_start) * 1000,
             )
-            raise HTTPException(
-                status_code=400,
-                detail="Search requires either 'file' or 'query_text'.",
+
+        provider = model_registry.resolve_embedding_provider(coll.embedding_model_id)
+        if modality == "text" and not provider.supports_text:
+            _raise_search_bad_request(
+                (
+                    f"Collection '{collection_id}' is bound to image-only embedding model "
+                    f"'{coll.embedding_model_id}' and does not support text search."
+                ),
+                error_type="unsupported_modality",
             )
 
         if coll.total_items == 0:
@@ -662,8 +957,22 @@ async def search_collection(collection_id: str, request: Request):
 
             try:
                 emb_start = time.perf_counter()
-                query_vector = engine.get_embedding(image)
-                record_embedding_latency("image", engine.model_name, time.perf_counter() - emb_start)
+                provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+                query_vector = provider.embed_image(image)
+                record_embedding_latency("image", provider.model_id, time.perf_counter() - emb_start)
+            except UnsupportedModalityError as e:
+                emit_event(
+                    "search_failed",
+                    request_id=request_id,
+                    collection_id=collection_id,
+                    query_modality=modality,
+                    adapter_version=coll.adapter_version,
+                    error_type="unsupported_modality",
+                    error=str(e),
+                    result_count=0,
+                    duration_ms=(time.perf_counter() - start) * 1000,
+                )
+                raise HTTPException(status_code=400, detail=str(e))
             except ModelNotReadyError as e:
                 emit_event(
                     "search_failed",
@@ -693,8 +1002,22 @@ async def search_collection(collection_id: str, request: Request):
         else:
             try:
                 emb_start = time.perf_counter()
-                query_vector = engine.get_text_embedding(query_text)
-                record_embedding_latency("text", engine.model_name, time.perf_counter() - emb_start)
+                provider = model_registry.get_embedding_provider(coll.embedding_model_id)
+                query_vector = provider.embed_text(query_text)
+                record_embedding_latency("text", provider.model_id, time.perf_counter() - emb_start)
+            except UnsupportedModalityError as e:
+                emit_event(
+                    "search_failed",
+                    request_id=request_id,
+                    collection_id=collection_id,
+                    query_modality=modality,
+                    adapter_version=coll.adapter_version,
+                    error_type="unsupported_modality",
+                    error=str(e),
+                    result_count=0,
+                    duration_ms=(time.perf_counter() - start) * 1000,
+                )
+                raise HTTPException(status_code=400, detail=str(e))
             except ModelNotReadyError as e:
                 emit_event(
                     "search_failed",
@@ -770,6 +1093,16 @@ async def search_collection(collection_id: str, request: Request):
 
 
 # --- SYSTEM ENDPOINTS ---
+
+@app.get("/models", tags=["System"])
+def list_models():
+    with track_request("rest", "list_models"):
+        return {
+            "status": "success",
+            "default_embedding_model": model_registry.default_model_id,
+            "models": model_registry.list_models(),
+        }
+
 
 @app.get("/metrics", tags=["System"])
 def metrics():

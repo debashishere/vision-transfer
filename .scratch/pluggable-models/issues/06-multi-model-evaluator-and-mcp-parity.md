@@ -4,10 +4,10 @@
 
 **Blocked by:** 03: Hugging Face Dual-Encoder & Image-Only Provider Families with Modality Guards, 04: Vision Enricher Seam and Best-Effort Ingestion Metadata Enrichment
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] Retrieval evaluation and adapter-to-baseline comparison resolve each collection's bound `Embedding Provider` instead of a single global model and skip or validate text queries according to `supports_text`
-- [ ] Adapter baseline comparison evaluates and persists `Domain Adapter` artifacts at any collection embedding dimension while verifying base provider weights remain frozen
-- [ ] MCP server exposes `list_models` and supports optional `embedding_model_id` and `vision_enricher_id` when creating collections
-- [ ] MCP `list_collections`, `visual_search`, and `semantic_text_search` reflect collection model bindings and return structured capability errors when modality constraints are violated
-- [ ] Tests cover multi-dimension evaluation runs and MCP tool parity across dual-modal, image-only, and enriched collections
+- [x] Retrieval evaluation and adapter-to-baseline comparison resolve each collection's bound `Embedding Provider` instead of a single global model and skip or validate text queries according to `supports_text`
+- [x] Adapter baseline comparison evaluates and persists `Domain Adapter` artifacts at any collection embedding dimension while verifying base provider weights remain frozen
+- [x] MCP server exposes `list_models` and supports optional `embedding_model_id` and `vision_enricher_id` when creating collections
+- [x] MCP `list_collections`, `visual_search`, and `semantic_text_search` reflect collection model bindings and return structured capability errors when modality constraints are violated
+- [x] Tests cover multi-dimension evaluation runs and MCP tool parity across dual-modal, image-only, and enriched collections
