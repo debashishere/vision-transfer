@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -95,6 +96,7 @@ class CollectionInstance:
         self.db_path = self.storage_path / "metadata.db"
         self.index_path = self.storage_path / "index.faiss"
         self.adapter_path = self.storage_path / "adapter.pt"
+        self.thumbnails_dir = self.storage_path / "thumbnails"
         self.adapter = None
         self._lock = threading.RLock()
 
@@ -379,6 +381,90 @@ class CollectionInstance:
                 return None
             vec_id = row[0]
             return self.index.reconstruct(int(vec_id))
+
+    def thumbnail_path_for(self, item_id: str) -> Path:
+        digest = hashlib.sha256(str(item_id).encode("utf-8")).hexdigest()[:24]
+        return self.thumbnails_dir / f"{digest}.webp"
+
+    def save_thumbnail(self, item_id: str, image: Any) -> Optional[Path]:
+        """Persist a bounded WebP preview thumbnail for UI display (best-effort)."""
+        try:
+            self.thumbnails_dir.mkdir(parents=True, exist_ok=True)
+            thumb = image.copy()
+            thumb.thumbnail((480, 480))
+            out_path = self.thumbnail_path_for(item_id)
+            thumb.save(out_path, format="WEBP", quality=85)
+            return out_path
+        except Exception:
+            return None
+
+    def get_thumbnail_path(self, item_id: str) -> Optional[Path]:
+        path = self.thumbnail_path_for(item_id)
+        return path if path.is_file() else None
+
+    def get_item(self, item_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT item_id, group_id, metadata_json, created_at FROM items WHERE item_id = ?",
+                (item_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            iid, gid, meta_json, created_at = row
+            return {
+                "item_id": iid,
+                "group_id": gid,
+                "metadata": json.loads(meta_json) if meta_json else {},
+                "created_at": created_at,
+                "has_thumbnail": self.get_thumbnail_path(iid) is not None,
+            }
+
+    def list_items(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        group_id: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Returns paginated item records from SQLite for catalog browsing."""
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        where_clauses: List[str] = []
+        params: List[Any] = []
+        if group_id:
+            where_clauses.append("group_id = ?")
+            params.append(group_id)
+        if query:
+            like = f"%{query.strip()}%"
+            where_clauses.append("(item_id LIKE ? OR COALESCE(group_id, '') LIKE ? OR COALESCE(metadata_json, '') LIKE ?)")
+            params.extend([like, like, like])
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        with self._lock:
+            cursor = self.conn.cursor()
+            cursor.execute(f"SELECT COUNT(*) FROM items {where_sql}", params)
+            total = int(cursor.fetchone()[0])
+            cursor.execute(
+                f"SELECT item_id, group_id, metadata_json, created_at FROM items {where_sql} "
+                "ORDER BY vector_id DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            )
+            rows = cursor.fetchall()
+
+        items = []
+        for iid, gid, meta_json, created_at in rows:
+            items.append(
+                {
+                    "item_id": iid,
+                    "group_id": gid,
+                    "metadata": json.loads(meta_json) if meta_json else {},
+                    "created_at": created_at,
+                    "has_thumbnail": self.get_thumbnail_path(iid) is not None,
+                }
+            )
+        return {"total": total, "limit": limit, "offset": offset, "items": items}
 
     def search(
         self,
@@ -705,35 +791,53 @@ class CollectionManager:
         return True
 
 
+    def _build_collection_summary(self, coll_id: str, instance: CollectionInstance) -> Dict[str, Any]:
+        config_file = instance.storage_path / "config.json"
+        desc = ""
+        meta = {}
+        if config_file.exists():
+            try:
+                with open(config_file, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                    desc = cfg.get("description", "")
+                    meta = cfg.get("metadata", {})
+            except Exception:
+                pass
+
+        supports_text = False
+        try:
+            supports_text = bool(
+                model_registry.resolve_embedding_provider(instance.embedding_model_id).supports_text
+            )
+        except UnknownModelError:
+            supports_text = False
+
+        return {
+            "collection_id": coll_id,
+            "embedding_model_id": instance.embedding_model_id,
+            "dimension": instance.dimension,
+            "supports_text": supports_text,
+            "vision_enricher_id": instance.vision_enricher_id,
+            "total_items": instance.total_items,
+            "description": desc,
+            "metadata": meta,
+            "persisted": instance.index_path.exists(),
+            "has_adapter": instance.has_adapter,
+            "adapter_version": instance.adapter_version,
+        }
+
+    def get_collection_summary(self, collection_id: str) -> Optional[Dict[str, Any]]:
+        instance = self.get_collection(collection_id)
+        if instance is None:
+            return None
+        return self._build_collection_summary(collection_id, instance)
+
     def list_collections(self) -> List[Dict[str, Any]]:
         """Returns summaries of all active and discovered collections."""
-        summaries = []
-        for coll_id, instance in self._collections.items():
-            config_file = instance.storage_path / "config.json"
-            desc = ""
-            meta = {}
-            if config_file.exists():
-                try:
-                    with open(config_file, "r", encoding="utf-8") as f:
-                        cfg = json.load(f)
-                        desc = cfg.get("description", "")
-                        meta = cfg.get("metadata", {})
-                except Exception:
-                    pass
-
-            summaries.append(
-                {
-                    "collection_id": coll_id,
-                    "embedding_model_id": instance.embedding_model_id,
-                    "dimension": instance.dimension,
-                    "vision_enricher_id": instance.vision_enricher_id,
-                    "total_items": instance.total_items,
-                    "description": desc,
-                    "metadata": meta,
-                    "persisted": instance.index_path.exists(),
-                }
-            )
-        return summaries
+        return [
+            self._build_collection_summary(coll_id, instance)
+            for coll_id, instance in self._collections.items()
+        ]
 
     def rehydrate_all(self) -> int:
         """Discovers and re-loads persisted collections from disk."""

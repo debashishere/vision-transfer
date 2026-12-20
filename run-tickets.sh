@@ -38,17 +38,11 @@ ok()    { echo -e "${GREEN}[OK]${NC}    $*"; }
 
 # ── Ordered Ticket List ──────────────────────────────────────
 TICKETS=(
-  "$PROJECT_DIR/.scratch/domain-agnostic-visual-search/issues/07-retrieval-evaluation-vertical-slice.md"
-  "$PROJECT_DIR/.scratch/domain-agnostic-visual-search/issues/08-adapter-baseline-comparison.md"
-  "$PROJECT_DIR/.scratch/domain-agnostic-visual-search/issues/09-ci-quality-gate-and-artifacts.md"
-  "$PROJECT_DIR/.scratch/domain-agnostic-visual-search/issues/10-structured-service-observability.md"
-  "$PROJECT_DIR/.scratch/domain-agnostic-visual-search/issues/11-representative-benchmark-dataset.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/01-model-registry-default-clip-provider.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/02-per-collection-embedding-binding.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/03-hf-provider-families-modality-guards.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/04-vision-enricher-ingestion-seam.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/05-mirage-vision-enricher-plugin.md"
-  "$PROJECT_DIR/.scratch/pluggable-models/issues/06-multi-model-evaluator-and-mcp-parity.md"
+  "$PROJECT_DIR/.scratch/discovery-pipeline/issues/01-phrase-to-collection-discovery-tracer-bullet.md"
+  "$PROJECT_DIR/.scratch/discovery-pipeline/issues/02-multi-signal-ranking-and-dedup.md"
+  "$PROJECT_DIR/.scratch/discovery-pipeline/issues/03-on-demand-collection-refresh-and-provenance.md"
+  "$PROJECT_DIR/.scratch/discovery-pipeline/issues/04-mcp-discovery-and-refresh-parity.md"
+  "$PROJECT_DIR/.scratch/discovery-pipeline/issues/05-studio-ui-discovery-and-refresh.md"
 )
 
 usage() {

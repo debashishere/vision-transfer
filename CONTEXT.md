@@ -71,3 +71,11 @@ _Avoid_: `search_embedder`, `vector_generator`.
 ### Model Registry
 A central catalog that resolves `Embedding Provider` and `Vision Enricher` identifiers, lazy-loads model weights on demand, and bounds memory via an eviction cap.
 _Avoid_: `hardcoded_singleton`, `global_model_only`.
+
+### Discovery Pipeline
+An internal orchestration workflow that resolves a product name or search phrase into a curated `Collection` of top-ranked `Item`s, persisting query provenance and rank scores in `Item Metadata` and supporting on-demand refresh.
+_Avoid_: `standalone_discovery_agent`, `blind_scraper`.
+
+### Image Search Provider
+A pluggable web search adapter (e.g., Serper, Google Custom Search API, or an offline test double) that takes a query string and returns candidate image URLs and search-result metadata without scraping raw Google HTML.
+_Avoid_: `hardcoded_google_scraper`.

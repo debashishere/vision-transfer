@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vision Transfer — Visual Search &amp; Active Learning Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ccircle cx='14' cy='14' r='6' fill='none' stroke='white' stroke-width='2.4'/%3E%3Cpath d='M18.5 18.5L24 24' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="mobileMenuBtn" class="icon-btn mobile-only" aria-label="Toggle navigation" title="Toggle navigation">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="m20 20-3.5-3.5"></path>
+              <circle cx="11" cy="11" r="2.5"></circle>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">Vision Transfer</span>
+            <span class="brand-sub">Visual Search &amp; Transflow Studio</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <label class="collection-picker" title="Active collection">
+          <span class="picker-label">Collection</span>
+          <select id="activeCollectionSelect" class="select-compact">
+            <option value="">No collections</option>
+          </select>
+        </label>
+        <div id="activeCollectionMeta" class="header-meta-pills"></div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="healthPill" class="status-pill status-neutral" title="Service health &amp; compute device">
+          <span class="status-dot"></span>
+          <span id="healthPillText">Checking...</span>
+        </div>
+        <button id="quickSeedBtn" class="btn btn-primary btn-sm" title="Seed demo catalog in one click">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Demo Setup</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <svg id="themeIconSun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <svg id="themeIconMoon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <a href="/docs" target="_blank" rel="noopener" class="btn btn-ghost btn-sm" title="Open Swagger API Docs">
+          <span>API Docs</span>
+        </a>
+      </div>
+    </header>
+
+    <div class="workspace-frame">
+      <!-- Navigation Sidebar -->
+      <aside id="sidebarNav" class="sidebar">
+        <nav class="nav-list" aria-label="Main workspaces">
+          <button class="nav-item active" data-tab="search">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Search Playground</span>
+          </button>
+          <button class="nav-item" data-tab="catalog">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Catalog &amp; Ingest</span>
+          </button>
+          <button class="nav-item" data-tab="active-learning">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+            <span>Active Learning</span>
+          </button>
+          <button class="nav-item" data-tab="collections">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+            <span>Collections</span>
+          </button>
+          <button class="nav-item" data-tab="system">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            <span>Models, Eval &amp; Ops</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-card">
+            <div class="sidebar-card-title">Dual-Interface Core</div>
+            <p class="sidebar-card-desc">REST API + MCP stdio server sharing one FAISS &amp; SQLite engine.</p>
+            <div class="sidebar-links">
+              <a href="/redoc" target="_blank" rel="noopener">ReDoc</a>
+              <span>·</span>
+              <a href="/metrics" target="_blank" rel="noopener">Prometheus</a>
+              <span>·</span>
+              <button id="openIntegrationModalBtn" class="link-btn">MCP / curl</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Working Surface -->
+      <main class="main-surface">
+        <!-- Global empty-state banner when no collections exist or active collection empty -->
+        <div id="demoBanner" class="demo-banner hidden">
+          <div class="demo-banner-content">
+            <div class="demo-banner-title">Ready for a live product demo?</div>
+            <div class="demo-banner-sub">Seed the 24-item Representative Retail Catalog (footwear, bags, home) with thumbnails, groups, and training pairs in one click.</div>
+          </div>
+          <div class="demo-banner-actions">
+            <button id="bannerSeedBtn" class="btn btn-primary">Seed Demo Catalog</button>
+            <button id="bannerCreateBtn" class="btn btn-secondary">New Blank Collection</button>
+          </div>
+        </div>
+
+        <!-- TAB 1: SEARCH PLAYGROUND -->
+        <section id="tab-search" class="tab-panel active">
+          <div class="panel-header">
+            <div>
+              <h1>Dual-Modal Search Playground</h1>
+              <p class="panel-sub">Query by natural language or reference image with metadata post-filtering, group rollup, and adapter comparison.</p>
+            </div>
+            <div class="panel-actions">
+              <label class="toggle-chip" id="compareAdapterChip" title="Compare base model vs. trained DomainAdapter side-by-side">
+                <input type="checkbox" id="compareAdapterToggle" />
+                <span>Compare Base vs. Adapter</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="search-composer card">
+            <div class="modality-tabs">
+              <button id="searchModeTextBtn" class="seg-btn active" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>
+                <span>Natural Language</span>
+              </button>
+              <button id="searchModeImageBtn" class="seg-btn" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                <span>Visual Image</span>
+              </button>
+              <div id="modalityGuardNotice" class="inline-alert warning hidden"></div>
+            </div>
+
+            <!-- Text Search Input -->
+            <div id="textSearchArea" class="search-input-block">
+              <div class="search-bar-row">
+                <div class="input-with-icon flex-1">
+                  <svg class="input-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input id="textQueryInput" type="text" class="input input-lg" placeholder="Describe what you're looking for (e.g. blue running shoe, emerald tote bag, ceramic mug)..." />
+                </div>
+                <button id="runTextSearchBtn" class="btn btn-primary btn-lg">Search</button>
+              </div>
+              <div id="suggestedQueryChips" class="chip-row"></div>
+            </div>
+
+            <!-- Image Search Input -->
+            <div id="imageSearchArea" class="search-input-block hidden">
+              <div class="image-query-layout">
+                <div id="searchDropZone" class="drop-zone">
+                  <input id="searchImageFileInput" type="file" accept="image/*" class="hidden" />
+                  <div id="searchImagePreviewWrap" class="drop-preview hidden">
+                    <img id="searchImagePreview" alt="Query preview" />
+                    <div class="drop-preview-meta">
+                      <span id="searchImageName">query.png</span>
+                      <button id="clearSearchImageBtn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+                    </div>
+                  </div>
+                  <div id="searchDropPlaceholder" class="drop-placeholder">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <div><strong>Drop a query image</strong> or <button id="browseSearchImageBtn" type="button" class="link-btn">browse file</button></div>
+                    <div class="muted-xs">PNG, JPG, WebP supported</div>
+                  </div>
+                </div>
+                <div class="sample-query-tray">
+                  <div class="tray-header">Or pick a built-in query image:</div>
+                  <div id="sampleQueryImagesGrid" class="sample-thumb-grid"></div>
+                </div>
+              </div>
+              <div class="search-bar-row" style="margin-top:10px;">
+                <input id="searchImageUrlInput" type="text" class="input" placeholder="Or paste any Google Images / web image URL (https://...)" />
+                <button id="runImageSearchBtn" class="btn btn-primary btn-lg">Search by Image</button>
+              </div>
+            </div>
+
+            <!-- Search Controls & Filter Builder -->
+            <div class="search-controls-bar">
+              <div class="control-group">
+                <label class="control-label">Top K
+                  <input id="searchTopK" type="number" min="1" max="50" value="6" class="input input-sm input-num" />
+                </label>
+                <label class="toggle-chip" title="Deduplicate results sharing a group_id">
+                  <input type="checkbox" id="searchGroupBy" />
+                  <span>Group Rollup (<code>group_by</code>)</span>
+                </label>
+                <label class="toggle-chip" id="useAdapterChip" title="Apply collection DomainAdapter when available">
+                  <input type="checkbox" id="searchUseAdapter" checked />
+                  <span>Use Adapter</span>
+                </label>
+              </div>
+              <button id="toggleFiltersBtn" type="button" class="btn btn-ghost btn-sm">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                <span>Metadata Filters</span>
+                <span id="activeFilterCountBadge" class="badge badge-accent hidden">0</span>
+              </button>
+            </div>
+
+            <div id="filterBuilderPanel" class="filter-panel hidden">
+              <div class="filter-panel-header">
+                <span>Post-Filter Conditions (progressive FAISS over-fetch)</span>
+                <div class="filter-panel-actions">
+                  <button id="addFilterRowBtn" type="button" class="btn btn-secondary btn-xs">+ Add Condition</button>
+                  <button id="clearFiltersBtn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+                </div>
+              </div>
+              <div id="filterRowsContainer" class="filter-rows"></div>
+              <div class="filter-json-row">
+                <label class="muted-xs">Raw JSON Filter Preview (editable):</label>
+                <input id="rawFilterInput" type="text" class="input input-sm mono" placeholder='e.g. {"category": "footwear", "price": {"$lte": 140}}' />
+              </div>
+            </div>
+          </div>
+
+          <!-- Search Results -->
+          <div id="searchResultsSection" class="results-section">
+            <div class="results-empty-state card" id="searchEmptyPrompt">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <h3>Run a text or visual query</h3>
+              <p>Results appear ranked by L2-normalized cosine similarity with filter matches and group rollup.</p>
+            </div>
+            <div id="searchResultsContainer"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: CATALOG & INGESTION -->
+        <section id="tab-catalog" class="tab-panel hidden">
+          <div class="panel-header">
+            <div>
+              <h1>Catalog &amp; Ingestion</h1>
+              <p class="panel-sub">Browse indexed items, paste Google Images / internet links, or upload image files directly.</p>
+            </div>
+            <div class="panel-actions">
+              <button id="openPasteLinksBtn" class="btn btn-primary">+ Paste Web Links</button>
+              <button id="toggleIngestDrawerBtn" class="btn btn-secondary">+ Upload Files</button>
+            </div>
+          </div>
+
+          <!-- Ingestion Panel (collapsible) -->
+          <div id="ingestPanel" class="card ingest-panel hidden">
+            <div class="ingest-panel-header">
+              <div class="modality-tabs">
+                <button id="ingestTabLinksBtn" class="seg-btn active" type="button">Paste Web / Google Links</button>
+                <button id="ingestTabUploadBtn" class="seg-btn" type="button">Upload Image Files</button>
+                <button id="ingestTabUrlBtn" class="seg-btn" type="button">Advanced JSON Batch</button>
+              </div>
+              <button id="closeIngestPanelBtn" class="icon-btn" aria-label="Close ingest panel">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+
+            <!-- Paste Links Form -->
+            <div id="ingestLinksArea" class="ingest-body">
+              <label class="field">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <span class="field-label">Paste Image URLs, Google Images Links, or Web Pages (one per line)</span>
+                  <span id="linksCountBadge" class="badge">0 links</span>
+                </div>
+                <textarea id="pasteLinksTextarea" rows="5" class="textarea mono" placeholder="https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800
+https://www.google.com/imgres?imgurl=https%3A%2F%2Fexample.com%2Fsneaker.jpg
+https://example.com/product-page (auto-extracts og:image)"></textarea>
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">Group ID (optional)</span>
+                  <input id="linksGroupIdInput" type="text" class="input" placeholder="e.g. web_sneakers" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Category / Tag or Metadata JSON (optional)</span>
+                  <input id="linksMetadataInput" type="text" class="input" placeholder='e.g. footwear  OR  {"category": "footwear", "brand": "Nike"}' />
+                </label>
+              </div>
+              <div class="form-footer" style="justify-content:space-between; align-items:center;">
+                <span class="muted-xs">Supports direct images, Google <code>imgres</code> share links, <code>data:image</code> URIs, and webpage <code>og:image</code>.</span>
+                <button id="submitLinksIngestBtn" class="btn btn-primary" disabled>Fetch &amp; Index Links</button>
+              </div>
+            </div>
+
+            <!-- Upload Form -->
+            <div id="ingestUploadArea" class="ingest-body hidden">
+              <div id="uploadDropZone" class="drop-zone compact">
+                <input id="uploadFilesInput" type="file" accept="image/*" multiple class="hidden" />
+                <div class="drop-placeholder">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <div><strong>Drop one or more images</strong> or <button id="browseUploadFilesBtn" type="button" class="link-btn">select files</button></div>
+                </div>
+              </div>
+              <div id="queuedUploadFilesList" class="queued-files-list"></div>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">Shared Group ID (optional)</span>
+                  <input id="uploadGroupIdInput" type="text" class="input" placeholder="e.g. brand_apex_runner" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Metadata JSON (object or array)</span>
+                  <input id="uploadMetadataInput" type="text" class="input mono" placeholder='{"category": "footwear", "in_stock": true}' />
+                </label>
+              </div>
+              <div class="form-footer">
+                <button id="submitUploadIngestBtn" class="btn btn-primary" disabled>Upload &amp; Index</button>
+              </div>
+            </div>
+
+            <!-- URL / Path Batch Form -->
+            <div id="ingestUrlArea" class="ingest-body hidden">
+              <label class="field">
+                <span class="field-label">Batch JSON Payload (<code>items</code> array with <code>item_id</code>, <code>image_url</code> or <code>image_path</code>, optional <code>group_id</code> &amp; <code>metadata</code>)</span>
+                <textarea id="batchIngestJsonInput" rows="7" class="textarea mono">[
+  {
+    "item_id": "custom_item_001",
+    "image_path": "benchmarks/representative-v1/images/test_runner_blue_v1.png",
+    "group_id": "grp_custom_runner",
+    "metadata": { "category": "footwear", "color": "blue", "price": 120 }
+  }
+]</textarea>
+              </label>
+              <div class="form-footer">
+                <button id="submitUrlIngestBtn" class="btn btn-primary">Ingest Batch</button>
+              </div>
+            </div>
+
+            <div id="ingestResultBanner" class="hidden"></div>
+          </div>
+
+          <!-- Catalog Filter Bar -->
+          <div class="catalog-toolbar">
+            <div class="input-with-icon flex-1">
+              <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="catalogFilterInput" type="text" class="input" placeholder="Filter items by item_id, group_id, or metadata..." />
+            </div>
+            <div id="catalogCountLabel" class="muted-sm">0 items</div>
+            <div class="pagination-controls">
+              <button id="catalogPrevBtn" class="btn btn-secondary btn-sm" disabled>Prev</button>
+              <span id="catalogPageLabel" class="muted-sm">Page 1</span>
+              <button id="catalogNextBtn" class="btn btn-secondary btn-sm" disabled>Next</button>
+            </div>
+          </div>
+
+          <div id="catalogGrid" class="catalog-grid"></div>
+        </section>
+
+        <!-- TAB 3: ACTIVE LEARNING STUDIO -->
+        <section id="tab-active-learning" class="tab-panel hidden">
+          <div class="panel-header">
+            <div>
+              <h1>Active Learning Studio (Transflow)</h1>
+              <p class="panel-sub">Discover boundary items via K-Means uncertainty sampling, annotate pairs, and train a collection-isolated DomainAdapter.</p>
+            </div>
+            <div id="alAdapterBadgeWrap"></div>
+          </div>
+
+          <div class="al-grid">
+            <!-- Step 1: Uncertainty Sampling -->
+            <div class="card al-step-card">
+              <div class="step-header">
+                <div>
+                  <h2>1. Uncertainty Sampling</h2>
+                  <p class="muted-sm">Find boundary items furthest from K-Means cluster centroids.</p>
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">Sample Size</span>
+                  <input id="alSampleSize" type="number" min="1" max="50" value="6" class="input" />
+                </label>
+                <label class="field">
+                  <span class="field-label">K Clusters</span>
+                  <input id="alKClusters" type="number" min="1" max="20" value="4" class="input" />
+                </label>
+              </div>
+              <button id="runAlSampleBtn" class="btn btn-primary">Sample Boundary Items</button>
+              <div id="alSamplesList" class="al-samples-list">
+                <div class="empty-inline">Run sampling to surface high-information boundary items.</div>
+              </div>
+            </div>
+
+            <!-- Step 2 & 3: Training Pairs & Fine-Tuning -->
+            <div class="card al-step-card">
+              <div class="step-header">
+                <div>
+                  <h2>2. Annotate &amp; Train DomainAdapter</h2>
+                  <p class="muted-sm">Pair items with target natural-language descriptions; base weights stay frozen.</p>
+                </div>
+                <button id="loadDemoPairsBtn" class="btn btn-secondary btn-xs">Load Demo Pairs</button>
+              </div>
+
+              <div class="pair-adder">
+                <input id="alManualItemId" type="text" class="input" placeholder="item_id" />
+                <input id="alManualText" type="text" class="input" placeholder="Descriptive label (e.g. blue running shoe)" />
+                <button id="addAlPairBtn" class="btn btn-secondary">Add</button>
+              </div>
+
+              <div id="alPairsQueue" class="al-pairs-queue">
+                <div class="empty-inline">Click "+ Annotate" on sampled items or add pairs above.</div>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">Epochs</span>
+                  <input id="alEpochs" type="number" min="1" max="200" value="15" class="input" />
+                </label>
+                <label class="field">
+                  <span class="field-label">Learning Rate</span>
+                  <input id="alLr" type="number" step="0.001" min="0.0001" value="0.01" class="input" />
+                </label>
+              </div>
+
+              <div class="al-train-actions">
+                <button id="startFineTuneBtn" class="btn btn-primary" disabled>Start Fine-Tuning (202)</button>
+                <button id="jumpToCompareBtn" class="btn btn-secondary hidden">Compare in Search</button>
+              </div>
+
+              <div id="alStatusBox" class="al-status-box"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: COLLECTIONS -->
+        <section id="tab-collections" class="tab-panel hidden">
+          <div class="panel-header">
+            <div>
+              <h1>Collections &amp; Demo Datasets</h1>
+              <p class="panel-sub">Manage isolated FAISS + SQLite namespaces, per-collection embedding bindings, and optional perception enrichers.</p>
+            </div>
+            <div class="panel-actions">
+              <button id="openCreateCollectionBtn" class="btn btn-primary">+ New Collection</button>
+            </div>
+          </div>
+
+          <!-- 1-Click Demo Seed Card -->
+          <div class="card demo-seed-card">
+            <div class="demo-seed-info">
+              <h3>1-Click Production Demo Seeder</h3>
+              <p class="muted-sm">Populate a fresh or existing collection with real catalog images, groups, metadata filters, and sample query assets.</p>
+            </div>
+            <div class="demo-seed-form">
+              <input id="seedCollectionIdInput" type="text" class="input" value="demo_catalog" placeholder="collection_id" />
+              <select id="seedDatasetSelect" class="input">
+                <option value="representative">Representative Retail Catalog (24 items)</option>
+                <option value="smoke">Smoke Color Fixtures (3 items)</option>
+              </select>
+              <select id="seedModelSelect" class="input"></select>
+              <label class="toggle-chip">
+                <input type="checkbox" id="seedResetCheckbox" checked />
+                <span>Reset if exists</span>
+              </label>
+              <button id="runDemoSeedBtn" class="btn btn-primary">Seed Collection</button>
+            </div>
+          </div>
+
+          <div id="collectionsGrid" class="collections-grid"></div>
+        </section>
+
+        <!-- TAB 5: MODELS, EVALUATION & TELEMETRY -->
+        <section id="tab-system" class="tab-panel hidden">
+          <div class="panel-header">
+            <div>
+              <h1>Models, Evaluation &amp; Telemetry</h1>
+              <p class="panel-sub">Inspect registered providers &amp; LRU cache, run CI quality gates &amp; benchmarks, and monitor live structured events.</p>
+            </div>
+            <div class="panel-actions">
+              <button id="refreshSystemBtn" class="btn btn-secondary">Refresh Telemetry</button>
+            </div>
+          </div>
+
+          <!-- Health Stats Strip -->
+          <div id="systemStatsGrid" class="stats-grid-4"></div>
+
+          <!-- Model Registry -->
+          <div class="card section-card">
+            <div class="card-header">
+              <h2>Model Registry (Embedding Providers &amp; Vision Enrichers)</h2>
+              <span class="muted-xs">Lazy-loaded with bounded LRU memory eviction</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Model ID</th>
+                    <th>Kind</th>
+                    <th>Dimension</th>
+                    <th>Text Support</th>
+                    <th>State</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="modelsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Quality Gate & Benchmark Harness -->
+          <div class="card section-card">
+            <div class="card-header">
+              <div>
+                <h2>Retrieval Evaluation &amp; CI Quality Gate</h2>
+                <p class="muted-sm">Measure Recall@K, MRR, nDCG, Group Recall, Filter Correctness, and Latency Percentiles.</p>
+              </div>
+              <div class="btn-group">
+                <button id="runSmokeGateBtn" class="btn btn-primary btn-sm">Run CI Quality Gate</button>
+                <button id="runRepBenchmarkBtn" class="btn btn-secondary btn-sm">Run Representative Benchmark</button>
+              </div>
+            </div>
+            <div id="evaluationResultsBox" class="eval-results-box">
+              <div class="empty-inline">Click "Run CI Quality Gate" or "Run Representative Benchmark" to evaluate retrieval quality live.</div>
+            </div>
+          </div>
+
+          <!-- Live Observability Events & Metrics -->
+          <div class="card section-card">
+            <div class="card-header">
+              <div>
+                <h2>Live Structured Event Stream &amp; Metrics</h2>
+                <p class="muted-sm">Secrets, tokens, and image blobs are automatically redacted before logging.</p>
+              </div>
+              <a href="/metrics" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Raw /metrics</a>
+            </div>
+            <div id="obsMetricsSummary" class="obs-metrics-pills"></div>
+            <div class="table-wrap">
+              <table class="data-table compact">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Event</th>
+                    <th>Collection</th>
+                    <th>Duration</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="eventsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODALS -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modalDialog" class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalTitle">Modal</h3>
+        <button id="modalCloseBtn" class="icon-btn" aria-label="Close modal">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>

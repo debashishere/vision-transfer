@@ -1,7 +1,8 @@
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 import numpy as np
 import torch
 import torch.nn as nn
@@ -89,14 +90,24 @@ def train_collection_adapter(
     y_tensor = torch.from_numpy(np.ascontiguousarray(target_vectors, dtype=np.float32)).to(device)
     y_tensor = F.normalize(y_tensor, p=2, dim=-1)
 
-    for _ in range(epochs):
+    last_loss: Optional[float] = None
+    first_loss: Optional[float] = None
+    for epoch_idx in range(epochs):
         optimizer.zero_grad()
         projected = adapter(x_tensor)
         cos_sim = F.cosine_similarity(projected, y_tensor, dim=-1)
         loss = (1.0 - cos_sim).mean()
+        loss_val = float(loss.item())
+        if epoch_idx == 0:
+            first_loss = loss_val
+        last_loss = loss_val
         loss.backward()
         optimizer.step()
 
+    adapter._last_training_metrics = {
+        "initial_loss": round(first_loss, 6) if first_loss is not None else None,
+        "final_loss": round(last_loss, 6) if last_loss is not None else None,
+    }
     adapter.eval()
     return adapter
 
@@ -105,6 +116,38 @@ import threading
 
 _collection_locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
+_training_statuses: Dict[str, Dict[str, Any]] = {}
+_status_guard = threading.Lock()
+
+
+def _set_training_status(collection_id: str, **fields: Any) -> Dict[str, Any]:
+    with _status_guard:
+        current = dict(_training_statuses.get(collection_id, {}))
+        current.update(fields)
+        current["collection_id"] = collection_id
+        _training_statuses[collection_id] = current
+        return dict(current)
+
+
+def get_training_status(collection_id: str) -> Dict[str, Any]:
+    """Returns the latest recorded Active Learning training job state for a collection."""
+    with _status_guard:
+        entry = _training_statuses.get(collection_id)
+        if entry is not None:
+            return dict(entry)
+    return {
+        "collection_id": collection_id,
+        "status": "idle",
+        "started_at": None,
+        "completed_at": None,
+        "epochs": None,
+        "learning_rate": None,
+        "training_pairs_count": 0,
+        "pairs_used": 0,
+        "initial_loss": None,
+        "final_loss": None,
+        "error": None,
+    }
 
 
 def get_collection_lock(collection_id: str) -> threading.Lock:
@@ -123,9 +166,29 @@ def run_collection_fine_tuning(
     from core.collection_manager import collection_manager
 
     start = time.perf_counter()
+    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    _set_training_status(
+        collection_id,
+        status="running",
+        started_at=started_at,
+        completed_at=None,
+        epochs=epochs,
+        learning_rate=lr,
+        training_pairs_count=len(training_pairs),
+        pairs_used=0,
+        initial_loss=None,
+        final_loss=None,
+        error=None,
+    )
     coll = collection_manager.get_collection(collection_id)
     if coll is None:
         elapsed = time.perf_counter() - start
+        _set_training_status(
+            collection_id,
+            status="failed",
+            completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            error=f"Collection '{collection_id}' not found.",
+        )
         observe_histogram(
             "vision_transfer_training_duration_seconds",
             elapsed,
@@ -169,6 +232,12 @@ def run_collection_fine_tuning(
 
             if not item_vectors:
                 elapsed = time.perf_counter() - start
+                _set_training_status(
+                    collection_id,
+                    status="failed",
+                    completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    error="No valid training pairs matched indexed item IDs.",
+                )
                 observe_histogram(
                     "vision_transfer_training_duration_seconds",
                     elapsed,
@@ -206,7 +275,19 @@ def run_collection_fine_tuning(
                 base_model=base_model,
             )
             coll.save_adapter(trained_adapter)
+            metrics = getattr(trained_adapter, "_last_training_metrics", {}) or {}
             elapsed = time.perf_counter() - start
+            _set_training_status(
+                collection_id,
+                status="completed",
+                completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                pairs_used=len(item_vectors),
+                initial_loss=metrics.get("initial_loss"),
+                final_loss=metrics.get("final_loss"),
+                duration_ms=round(elapsed * 1000, 2),
+                adapter_version=coll.adapter_version,
+                error=None,
+            )
             observe_histogram(
                 "vision_transfer_training_duration_seconds",
                 elapsed,
@@ -221,6 +302,12 @@ def run_collection_fine_tuning(
             )
         except Exception as exc:
             elapsed = time.perf_counter() - start
+            _set_training_status(
+                collection_id,
+                status="failed",
+                completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                error=str(exc),
+            )
             observe_histogram(
                 "vision_transfer_training_duration_seconds",
                 elapsed,
